@@ -1801,6 +1801,8 @@ impl VaultSession {
         self.local(LocalRecord::new("created").with_rel(&rel).with_bytes(text.len() as u64));
         self.queue.note_saved(&rel);
         self.history.touch();
+        // The start page asks for today's tasks next; without this scan np would not know the file exists yet.
+        let _ = self.pool.scan(&self.vault).await;
         Ok(TodayOutcome {
             rel,
             created: true,
