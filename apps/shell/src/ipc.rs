@@ -15,7 +15,8 @@ use jott_core::ingest::consent::np_config_path;
 use jott_core::ingest::queue::ConsentOffer;
 use jott_core::ipc::{
     self, ConsentAnswerDto, ConsentHelp, Diagnostics, EmbeddingsStatus, IpcError, NpMissingPayload, RerankerStatus,
-    NoteContent, RegistryInfo, RenameOutcome, SearchResults, VaultListing, VaultSession, WriteResult,
+    ItemsDto, ItemsQuery, NoteContent, RegistryInfo, RenameOutcome, SearchResults, TodayOutcome, VaultListing,
+    VaultSession, WriteResult,
 };
 use jott_core::np::client::NpClient;
 use jott_core::np::resolve::{current_os, resolve_np, NpSource};
@@ -464,6 +465,28 @@ pub fn create_note(rel: String, app: State<'_, App>) -> Result<WriteResult, IpcE
 #[tauri::command]
 pub fn create_folder(rel: String, app: State<'_, App>) -> Result<(), IpcError> {
     app.current()?.create_folder(&rel)
+}
+
+/// The tasks np stored at its last scan, filtered (np 0.9.0). An older np answers `npTooOld`.
+#[tauri::command]
+pub async fn list_items(query: ItemsQuery, app: State<'_, App>) -> Result<ItemsDto, IpcError> {
+    app.current()?.items(query).await
+}
+
+/// Today's daily file, created with the last day's open tasks on first open. `today` is the window's local date.
+#[tauri::command]
+pub async fn open_today(today: String, app: State<'_, App>) -> Result<TodayOutcome, IpcError> {
+    app.current()?.open_today(&today).await
+}
+
+#[tauri::command]
+pub fn new_day_note(today: String, title: Option<String>, app: State<'_, App>) -> Result<String, IpcError> {
+    app.current()?.new_day_note(&today, title.as_deref())
+}
+
+#[tauri::command]
+pub fn set_task_done(rel: String, line: u64, text: String, done: bool, app: State<'_, App>) -> Result<WriteResult, IpcError> {
+    app.current()?.set_task_done(&rel, line, &text, done)
 }
 
 /// The one command whose cost grows with the size of the vault rather than with what the person just did: a

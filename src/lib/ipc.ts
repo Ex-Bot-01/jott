@@ -308,6 +308,59 @@ export const discardMirror = (rel: string) => completed(invoke<void>('discard_mi
 export const searchVault = (query: string, limit: number, prefix: boolean, mode: SearchMode, rerank: boolean) =>
   invoke<SearchResults>('search_vault', { query, limit, prefix, mode, rerank })
 export const ingestAll = () => completed(invoke<void>('ingest_all'))
+
+/** One task np stored (np 0.9.0 `items.list`). `anchor` is the `^t-…` ID without its caret; `parentLine` is the line
+ *  of the open item it sits under in the same note. `date` is the note's day — written in it (`frontmatter`,
+ *  `filename`) or only guessed from the file's time (`mtime`). */
+export interface Item {
+  path: string
+  title: string | null
+  line: number
+  text: string
+  state: 'open' | 'done' | 'paused'
+  anchor: string | null
+  depth: number
+  parentLine: number | null
+  date: string
+  dateSource: 'frontmatter' | 'filename' | 'mtime'
+}
+
+export interface Items {
+  /** `false` when nobody has scanned this folder yet — then an empty list says nothing about what is open. */
+  indexed: boolean
+  total: number
+  truncated: boolean
+  items: Item[]
+}
+
+/** np's filter. Absent fields are "no filter". */
+export interface ItemsQuery {
+  state?: Item['state'][]
+  since?: string
+  until?: string
+  prefix?: string
+  exclude?: string[]
+  anchor?: string
+  limit?: number
+}
+
+/** What opening today did. `untagged` counts carried tasks whose original line had changed, so no ID went onto it. */
+export interface TodayOutcome {
+  rel: string
+  created: boolean
+  carriedFrom: string | null
+  carried: number
+  tagged: number
+  untagged: number
+}
+
+export const listItems = (query: ItemsQuery = {}) => invoke<Items>('list_items', { query })
+/** `today` is the window's local date, `YYYY-MM-DD`: the day a person means is the day on their own clock. */
+export const openToday = (today: string) => invoke<TodayOutcome>('open_today', { today })
+export const newDayNote = (today: string, title: string | null) => invoke<string>('new_day_note', { today, title })
+/** `text` is what np reported for that line; a line that no longer says it is refused as `changedOnDisk`. */
+export const setTaskDone = (rel: string, line: number, text: string, done: boolean) =>
+  invoke<WriteResult>('set_task_done', { rel, line, text, done })
 /** What np answered when the consent button was pressed (`ConsentAnswerDto` in Rust). The four words of `autoFetch`
  *  are the whole difference between "the guardrail is down" and "Jott could not lower it", so they travel as data. */
 export interface ConsentOutcome {
