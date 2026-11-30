@@ -1934,7 +1934,7 @@ dependencies = [
 
 [[package]]
 name = "jott-shell"
-version = "0.0.33"
+version = "0.0.34"
 dependencies = [
  "jott-core",
  "jott-history",

@@ -24,23 +24,23 @@ into the note. Further notes for the day start with the date in them.
 
 ## Tasks
 
-- [ ] **1. np client:** `NpItem`, `ItemsAnswer` and `items_answer` in `np/outcomes.rs`; `ItemsFilter` and
+- [x] **1. np client:** `NpItem`, `ItemsAnswer` and `items_answer` in `np/outcomes.rs`; `ItemsFilter` and
   `items_list` in `np/methods.rs`; the reader deadline; `pool.items_list`. Tests: `tests/np_methods.rs` (every
   filter key sent, structure kept, missing `items` is a shape fault).
-- [ ] **2. `daily.rs`:** day parsing and heading, `last_day`, `carry`, `mint_anchor`, `render_today`,
+- [x] **2. `daily.rs`:** day parsing and heading, `last_day`, `carry`, `mint_anchor`, `render_today`,
   `render_day_note`, `day_note_rel`, `tag_line`, `tick`, with unit tests.
-- [ ] **3. Session:** `items`, `open_today`, `new_day_note`, `set_task_done`, and `ErrorKind::ChangedOnDisk`.
+- [x] **3. Session:** `items`, `open_today`, `new_day_note`, `set_task_done`, and `ErrorKind::ChangedOnDisk`.
   Tests: `tests/daily.rs` (fake np, plus a real np when `JOTT_REAL_NP` is set) and the DTO pin in
   `tests/ipc_surface.rs`.
-- [ ] **4. Shell and IPC:** the commands `list_items`, `open_today`, `new_day_note` and `set_task_done` (async plus
+- [x] **4. Shell and IPC:** the commands `list_items`, `open_today`, `new_day_note` and `set_task_done` (async plus
   `spawn_blocking` where the vault size matters), registered in `generate_handler!`. Types and wrappers go in
   `src/lib/ipc.ts`, fakes in `src/dev/harnessCore.ts`.
-- [ ] **5. Start page:** `src/lib/today.ts` (tree from depth and parent line, anchor dedupe, open-since, the window
+- [x] **5. Start page:** `src/lib/today.ts` (tree from depth and parent line, anchor dedupe, open-since, the window
   setting) with `today.test.ts`; `Today.svelte` in the empty state; a sidebar button; Ctrl+T. Refuse a tick while
   the note has unsaved changes.
-- [ ] **6. Pin np 0.9.0,** once its release assets are published: `packaging/np-pin.json`, `resolve.rs`, the fake
+- [x] **6. Pin np 0.9.0,** once its release assets are published: `packaging/np-pin.json`, `resolve.rs`, the fake
   np's identity.
-- [ ] **7. Release prep:** the 0.0.34 bump, `docs/release-notes.md`, and a device check in
+- [x] **7. Release prep:** the 0.0.34 bump, `docs/release-notes.md`, and a device check in
   `docs/testing-on-windows.md`.
 
 ## Verification

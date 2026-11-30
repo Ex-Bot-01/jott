@@ -997,6 +997,39 @@ Jott ships no git. **Settings → Versions & sync** finds the one on the machine
 The log (`jott.jsonl`) gets `version`, `restored`, `sync` and `remote-connected` lines — path counts and host names
 only, never note text and never an address's path.
 
+## 2b-zk. Since 0.0.34: Jott opens on today's tasks
+
+Design: [`docs/superpowers/specs/2026-11-30-daily-loop-design.md`](superpowers/specs/2026-11-30-daily-loop-design.md).
+Use a **test folder** for steps 1–5: opening a day writes into the notes it carries from.
+
+1. **Yesterday, by hand.** In the test folder make `daily/<yesterday>.md` (for example `daily/2026-11-29.md`) with:
+
+   ```markdown
+   # Yesterday
+   - [ ] Send the offer
+     - [ ] Check last year's prices
+   - [x] Book the room
+   ```
+
+   and a second note `daily/<yesterday>-call.md` with `- [ ] Send the minutes`. Save both, then close the note.
+2. **The start page.** With no note open the pane shows today's date and three tasks: *Send the offer* with *Check last
+   year's prices* under it, and *Send the minutes*. *Book the room* (ticked) is not there. A line says *3 open tasks
+   carried over from …*. In the tree, `daily/` now has today's note.
+3. **The IDs.** Open yesterday's note: each of the three lines now ends in ` ^t-` and six characters, and nothing else in
+   the file changed. Open today's note: the same three IDs are in its **Today** section. Ctrl+T goes back to the page.
+4. **Tick.** Tick *Check last year's prices* on the page. Open today's note: that line says `- [x]`. Untick it on the
+   page and it says `- [ ]` again.
+5. **A line that moved.** Open today's note, change *Send the minutes* to *Send the notes*, save, and go back with
+   Ctrl+T before the status line says the pass finished. Tick the old row: the page must say the line *no longer says*
+   what it expected and leave the box unticked. After the pass, the row shows the new text.
+6. **New note for today.** Type a title, press **New note for today**: it opens `daily/<today>-<title>.md` with the
+   date already in it.
+7. **Tomorrow.** Open Jott again tomorrow (or change the PC's date and restart Jott). Today's open tasks, under the same
+   IDs, are on the new day's page, with *since yesterday* beside the ones carried twice.
+
+The log (`jott.jsonl`) gains `created` and `save` lines for the files a new day writes, with paths and byte counts
+only, never note text.
+
 ## 4. The question only Windows can answer: write-lock contention
 
 np takes a lock on the workspace while it indexes, and on Windows that lock is a file others cannot open.

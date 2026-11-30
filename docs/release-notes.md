@@ -1,105 +1,83 @@
-# Jott 0.0.33 — a note can be taken back to what it said yesterday
+# Jott 0.0.34 — Jott opens on what is left to do today
 
-An editor saves what you type and forgets what it replaced: undo ends when a note closes, the OS trash only holds
-deleted files, and a bad paste overwrites the only copy. This adds version history and an optional remote by driving
-**the git already installed on the machine**. Jott ships no git — nothing is bundled, no 34 MB added to the download,
-no second licence to carry — and it does not require one: without git, every other part of Jott behaves exactly as it
-did in 0.0.32, and Settings says what git would add and where to get it.
+Notes collect tasks — `- [ ] send the offer` in a meeting note, a subtask under it, something half-done from Friday —
+and until now they stayed wherever they were written. This release makes them the first thing Jott shows. Open a
+folder and the pane is **Today**: the tasks still open from your last day, carried into a new daily note, as
+checkboxes you can tick. A tick goes into the note the task is written in. No language model is involved yet. This is
+the part of the daily loop that works without one, and the later parts (cleaning notes up, proposing tomorrow's list)
+are built on what it writes.
+
+The np inside Jott is now **0.9.0**, which reads every task with its ID, its nesting and its note's date.
 
 ## What you'll see
 
-- **Said once, then never again.** Open a folder and one dismissible line appears — *Jott can keep versions of your
-  notes, restore earlier ones and back them up — once git is installed.* with **Show me**. Dismiss it and it stays
-  dismissed; after that the offer lives only in Settings. Never a modal, never on every launch.
-- **Settings → Versions & sync.** It names the git it found and where it came from — a path you chose, then the
-  program search path, then the usual install folders — or gives the platform's own route (`Download:`, *or run*
-  `winget install --id Git.Git -e --source winget`) beside **Check again**, which finds a git installed while Jott
-  was open. A chosen path that does not work is an error of its own, never a quiet fallthrough to a different binary,
-  and a git below **2.28** names the version it found and the one it needs.
-- **Turn on version history**, per folder, only when you press it — Jott never runs `git init` behind you. A folder
-  that already uses git says so (*This folder already uses git. Jott can save versions into that history.*) and offers
-  **Use existing history**; one with somebody else's work staged is left alone rather than committed into.
-- **versions** beside the open note's name lists its versions across renames. Pick one: a diff against what is there
-  now, where *green lines come back with a restore; red lines are in the note now and would go*. Then
-  **Restore this version**.
-- **A restore is not a rewrite.** It saves what the note says now as a version first, then writes the old bytes through
-  the same atomic save as typing — so the list has a *restored* version on top and the restore can be undone the same
-  way. An unsaved buffer is saved first or nothing happens: *Save your changes first — a restore must not overwrite
-  them.*
-- **Sync.** Paste the address of an empty repository on GitHub, GitLab, Gitea or any git server, **Connect**,
-  **Sync now**. git asks for the login itself (Credential Manager, ssh-agent) and Jott never sees or stores it. An
-  address with a login written into it is refused before anything is sent: *This address has a login written into it.
-  Use it without the login — git will ask for it.*
-- **A folder in OneDrive, Dropbox, Google Drive, iCloud, Box, Nextcloud or Syncthing** keeps its repository in Jott's
-  own data folder instead of inside the synced folder, and says why: *two syncers on the same files fight*. Versions
-  stay on that computer.
-
-Versions are made after a minute without changes (adjustable, 10 s to 1 h) and when Jott closes — never per keystroke,
-never per save — with messages like `Jott: edited a.md, notes/b.md`, so `git log` stays readable in a real git client.
+- **Today, as the start page.** With a folder open and no note on screen, the pane shows today's date and today's
+  tasks, subtasks folded under their parents, with *0 of 4 done* beside the heading. **today** in the sidebar and
+  **Ctrl+T** bring it back from any note.
+- **A daily note that is already dated.** The first visit of the day creates `daily/YYYY-MM-DD.md` with the date in
+  its frontmatter, a heading (*Monday, 30 November 2026*), a **Today** section holding the tasks, and an empty
+  **Notes** section. **Open today's note** opens it. **New note for today** makes a further note for the same day
+  (`daily/2026-11-30-customer-call.md` with a title, `…-2.md` without one), dated the same way.
+- **Unfinished tasks follow you.** Every task still open in **every daily note of the last day you wrote one** comes
+  over, in reading order: the main note first, then the others by name. A ticked task stays behind. A subtask whose
+  parent was ticked moves up a level instead of being lost. The page says how many came over and from which day.
+- **One task, one ID.** A carried task gets a short visible ID at the end of its line (`^t-k2m9x1`), and the **same ID
+  is written onto the original line**, so the copy in today's note and the line it came from are one task to
+  note-processor. Nothing else on that line changes, CRLF included. If the original line no longer says what np last
+  read, Jott leaves it alone and carries the task as a new one. It never guesses which line was meant.
+- **How long it has been open.** A task that has been carried for days says *open 5 days*, counted from the first day
+  its ID appears in any note. That count lives on the page and is never written into a note.
+- **Also open**, folded under the list: open tasks from other notes in the last 14 days. A task carried under the same
+  ID shows once, and a task already on today's list is not shown again. **Look back** sets the number of days, and
+  the window remembers it.
 
 ## What it refuses
 
-- **Nothing is thrown away.** No `reset --hard`, no force push, no rewritten history, no merge that picks a winner.
-  Same note changed on both machines: yours stays at its path and the other text arrives beside it as
-  `name (from github.com, <date>).md`, and the panel lists every such pair.
-- **A vault inside somebody else's repository** is refused, naming that repository — autosave commits landing in your
-  project's history is not something to do to you.
-- **Files over 50 MB** stay on disk untouched and are left out of versions, listed under *Not kept in versions —
-  larger than 50 MB*, because a history that cannot be pushed fails later and far from the cause.
-- **np's generated `INDEX.md` files are never versioned**, through git's repository-local `info/exclude`, so nothing is
-  written into your notes to achieve it. Jott re-adds them on open, which is why a fresh clone on a second machine
-  gets the same treatment.
-- **Your own git configuration stays yours.** Only the settings that would break an unattended commit are overridden,
-  per call: line-ending conversion, signing, a global hook running on every autosave, path quoting, `fsmonitor`, and
-  `safe.directory` for the one call instead of written into your global config. The credential helper is kept — that is
-  how sync authenticates. With no `user.name` anywhere, Jott asks once and writes the answer into that repository only.
-- Branches, a commit graph, blame, staging hunks, a merge editor, provider sign-in inside Jott, creating the remote for
-  you, Git LFS: not here. The folder is a plain git repository, so use git for those.
+- **A tick on a line that moved.** The box sends what np read for that line. If the note now says something else
+  there, nothing is written, the page says *line 6 of … no longer says "…"*, and the box is put back.
+- **A tick while you are typing in that note.** It cannot happen: the start page only shows while no note is open.
+- **A task list from an np that cannot give one.** With an np older than 0.9.0 the page says *The task list needs
+  note-processor 0.9.0 or newer* instead of showing an empty list that looks like nothing is open.
 
 ## What I measured before shipping it
 
-Linux, git 2.53.0 in front of the suites, and `np` deliberately off `PATH` so the tests about np being absent fail for
-the right reason. The 13 integration tests in the new `jott-history` crate drive **real git in temp folders**, with a
-bare repository in another temp folder standing in for the remote — no test touches the network or a real provider:
+- `cargo test` in `jott-core`: 426 tests across 31 binaries, including a new `tests/daily.rs`. Its last case runs a
+  **real np** when `JOTT_REAL_NP` names one, and it passed on Windows against this release's own np 0.9.0 asset,
+  fetched and hash-checked by `scripts/fetch-np.ps1`. That case scans a vault with a day of notes, opens the next day,
+  rescans, and asks np what it stored: the three carried tasks in today's note, the subtask at depth 1 under its
+  parent's line, and every carried ID present twice (in today's note and on its original line).
+- The fake-np cases pin what np cannot show: a line that moved keeps its bytes, the first day ever gets an empty list,
+  an np without `items.list` is *too old* rather than *gone*, and a tick on a heading is refused without writing.
+- The page itself was checked in the browser harness (`npm run ui`), and a new window test ticks a subtask through
+  core and checks that a refused tick puts the box back.
 
-| behaviour | test |
-|---|---|
-| turning history on makes a repository in the vault and a version of what is already there | `turning_history_on_…` |
-| a hostile global config (`autocrlf=true`, `gpgsign=true`, a failing hook) cannot break or change an unattended commit | `a_hostile_global_config_…` |
-| a note's versions survive a rename, and its old bytes come back byte for byte | `every_version_of_a_note_is_listed_across_a_rename_…` |
-| two machines through a remote, and a note both sides changed, keep **both** texts | `two_machines_sync_through_a_remote_…` |
-| different notes changed on both sides merge without producing copies | `changes_to_different_notes_on_two_machines_merge_…` |
-| a cloud-synced vault leaves nothing git-owned inside the folder | `a_cloud_synced_vault_keeps_its_repository_in_app_data_…` |
-| an address with a login in it never reaches `.git/config` | `an_address_with_a_login_in_it_never_reaches_the_repository` |
-
-Plus, at unit level: detection order and the wrong-chosen-path error, Apple's `/usr/bin/git` stub never being run
-without the developer tools, a Windows git install found without a restart, and the remote's copy always landing beside
-a note rather than on top of one. The journal (`jott.jsonl`) gains `version`, `restored`, `sync` and
-`remote-connected` lines: path counts and host names only, never note text and never the path half of an address.
-
-**Not measured here, and I am not claiming it:** no Windows machine sat in front of this release, and no real provider
-was contacted — the remote in every test is a local bare repository. `docs/testing-on-windows.md` §2b-zj is the sheet
-for exactly those gaps: git installed while Jott is open, OneDrive, GitHub's real credential prompt, two machines.
+**Not measured here, and I am not claiming it:** nobody has used this through a working week yet, and no Windows
+machine has run the installer. `docs/testing-on-windows.md` §2b-zk is the sheet for that.
 
 ## What this release deliberately does not claim
 
-- **No history for people without git.** That is the trade made openly for shipping nothing: install git and the
-  feature is there, decline it and Jott is what it was. If the barrier turns out to be too high, the alternative is a
-  compiled-in git library that cannot push — `docs/superpowers/specs/2026-11-23-git-versions-and-sync-design.md`
-  records why that was not chosen today.
-- **No claim that sync is safe against every cloud service.** Detection covers the seven services named above; a
-  folder synced by something else gets a `.git` inside it like any other folder. Adding one is a marker and a test.
-- **The np floor stays 0.5.1** and nothing about indexing, search or reranking changed in this release.
+- **No AI yet.** Nothing is cleaned up, summarised or proposed. "Finish day", the language-model settings, cleaned
+  copies kept beside the originals, and reading "done" out of a sentence are later rounds:
+  `docs/superpowers/specs/2026-11-30-daily-loop-design.md` says which ones.
+- **No triage of an imported vault and no backlog.** Tasks older than the window are still in their notes and still in
+  np's index. They are just not on this page yet.
+- **The np floor stays 0.5.1.** Search, indexing and reranking work as before on an older np. Only the task list
+  needs 0.9.0, and Jott detects it from what np says it can answer.
+- **No timing claim for the first scan.** np 0.9.0 re-reads every note once after the upgrade, and note-processor has
+  not measured what that costs on a large folder.
 
 ## Numbers
 
-442 Rust tests — 409 in `jott-core` across its 30 binaries, 33 in the new `jott-history` — with
-`cargo clippy --all-targets -- -D warnings` clean on both crates, 539 front-end tests green, `svelte-check` at 0 errors
-and 0 warnings, and `vite build` clean. CI runs all of it again on this tag, history crate included, and builds no
-installer until it passes; the installers and their `SHA256SUMS.txt` are what CI publishes below.
+459 Rust tests (426 in `jott-core` across 31 binaries, 33 in `jott-history`), with
+`cargo clippy --all-targets -- -D warnings` clean on both crates. 550 front-end tests pass, and `vite build` is
+clean. The smoke suite also stopped leaking windows between tests: each test now unmounts the one before it, which had
+been letting an old download poll leak into later tests' counts.
 
 ## Upgrading
 
-Install over 0.0.32. Nothing re-indexes, nothing re-embeds and no ranking model is fetched again. History is **off
-until you turn it on in a folder**, so this upgrade puts no `.git` in your vault and downloads nothing you did not ask
-for; the only new thing on first launch is the one line about versions, which goes away when you dismiss it.
+Install over 0.0.33. The first scan re-reads every note once (np's parse version moved), which is what gives existing
+tasks their nesting and dates. The first folder you open gets a `daily/` folder with today's note in it.
+
+**Going back is not free.** Once np 0.9.0 has opened a folder, the np 0.7.0 inside Jott 0.0.33 refuses that
+folder's index as too new (note-processor's v0.9.0 notes say so). Downgrading means the older np builds that folder's
+index again from the notes.
