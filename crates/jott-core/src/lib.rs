@@ -7,6 +7,7 @@
 pub mod about;
 pub mod app_config;
 pub mod app_paths;
+pub mod daily;
 pub mod diagnostics;
 pub mod hashes;
 pub mod history;

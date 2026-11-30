@@ -756,3 +756,74 @@ impl RawEnableAnswer {
         }
     }
 }
+
+// ---------------------------------------------------------------- items.list
+
+/// One task as np 0.9.0 reads it back: a checkbox or status marker, with its anchor, nesting and the date of its note.
+///
+/// Jott never parses tasks itself — the link index it once kept for want of np's is the example not to repeat — so
+/// every fact the daily loop uses comes from here, in np's own spelling.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub struct NpItem {
+    pub path: String,
+    #[serde(default)]
+    pub title: Option<String>,
+    pub line: u64,
+    pub text: String,
+    /// `open`, `done` or `paused`.
+    pub state: String,
+    #[serde(default)]
+    pub marker: Option<String>,
+    /// Without its caret: `t-7f3a`.
+    #[serde(default)]
+    pub anchor: Option<String>,
+    #[serde(default)]
+    pub depth: u64,
+    /// The line of the item this one is nested under, in the same note.
+    #[serde(default)]
+    pub parent_line: Option<u64>,
+    /// `YYYY-MM-DD`: the note's date, or its file's modification day.
+    pub date: String,
+    /// `frontmatter`, `filename` or `mtime` — only the first two are dates somebody wrote.
+    pub date_source: String,
+}
+
+impl NpItem {
+    pub fn is_open(&self) -> bool {
+        self.state == "open"
+    }
+
+    /// Whether the date is one the note names, rather than the day its file was last touched.
+    pub fn has_written_date(&self) -> bool {
+        self.date_source == "frontmatter" || self.date_source == "filename"
+    }
+}
+
+/// `items.list`'s answer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ItemsAnswer {
+    /// `false` when nobody has scanned the vault: then the empty list says nothing about what is open.
+    pub indexed: bool,
+    pub total: u64,
+    pub truncated: bool,
+    pub items: Vec<NpItem>,
+}
+
+#[derive(Deserialize)]
+struct RawItemsAnswer {
+    indexed: bool,
+    total: u64,
+    truncated: bool,
+    items: Vec<NpItem>,
+}
+
+pub fn items_answer(value: &Value) -> Result<ItemsAnswer, NpFault> {
+    serde_json::from_value::<RawItemsAnswer>(value.clone())
+        .map(|raw| ItemsAnswer {
+            indexed: raw.indexed,
+            total: raw.total,
+            truncated: raw.truncated,
+            items: raw.items,
+        })
+        .map_err(|e| shape_fault("items.list", e))
+}

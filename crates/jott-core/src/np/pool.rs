@@ -158,6 +158,17 @@ impl NpPool {
         methods::models_list(&reader, workspace).await
     }
 
+    /// The tasks np stored, on the reader: the start page asks while an embed may be running, and a read of the
+    /// index must not queue behind it (§18.1's 102 s).
+    pub async fn items_list(
+        &self,
+        workspace: &Path,
+        filter: &methods::ItemsFilter,
+    ) -> Result<super::outcomes::ItemsAnswer, NpFault> {
+        let reader = self.reader().await?;
+        methods::items_list(&reader, workspace, filter).await
+    }
+
     /// Every progress line from every child this pool has opened, tagged by connection. A
     /// receiver that misses lines gets the lag signal rather than a stalled status line.
     pub fn progress(&self) -> broadcast::Receiver<PoolNote> {

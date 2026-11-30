@@ -10,8 +10,8 @@
 use super::client::NpClient;
 use super::handshake::{parse_initialize, NpInfo};
 use super::outcomes::{
-    embed_outcome, model_listing, scan_outcome, search_answer, EmbedOutcome, EnableAnswer, Mode,
-    ModelListing, RawEnableAnswer, ScanOutcome, SearchAnswer,
+    embed_outcome, items_answer, model_listing, scan_outcome, search_answer, EmbedOutcome, EnableAnswer,
+    ItemsAnswer, Mode, ModelListing, RawEnableAnswer, ScanOutcome, SearchAnswer,
 };
 use super::{NpError, NpFault};
 use serde_json::{json, Value};
@@ -107,4 +107,32 @@ pub async fn embeddings_disable(client: &NpClient) -> Result<EnableAnswer, NpFau
         message: format!("np answered embeddings.disable in a shape Jott cannot read: {e}"),
     })?
     .into_answer())
+}
+
+/// Which tasks to ask `items.list` for. Every field is sent, absent ones as `null`, so np's defaults never decide what
+/// the window asked.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ItemsFilter {
+    /// Empty means every state.
+    pub state: Vec<String>,
+    pub since: Option<String>,
+    pub until: Option<String>,
+    pub prefix: Option<String>,
+    pub exclude: Vec<String>,
+    pub anchor: Option<String>,
+    pub limit: Option<u64>,
+}
+
+/// The tasks np stored at its last scan (np 0.9.0). An older np answers `-32601`, which the window reads as "too old".
+pub async fn items_list(client: &NpClient, workspace: &Path, filter: &ItemsFilter) -> Result<ItemsAnswer, NpFault> {
+    let mut params = workspace_params(workspace);
+    params["state"] = if filter.state.is_empty() { Value::Null } else { json!(filter.state) };
+    params["since"] = json!(filter.since);
+    params["until"] = json!(filter.until);
+    params["prefix"] = json!(filter.prefix);
+    params["exclude"] = if filter.exclude.is_empty() { Value::Null } else { json!(filter.exclude) };
+    params["anchor"] = json!(filter.anchor);
+    params["limit"] = json!(filter.limit);
+    let value = client.request("items.list", params).await?;
+    items_answer(&value)
 }

@@ -92,7 +92,8 @@ fn the_windows_flag_is_create_no_window() {
 /// drawer shows it as an unfinished row with its elapsed time.
 pub fn deadline_for(method: &str) -> Option<Duration> {
     match method {
-        "initialize" | "models.list" | "status.get" => Some(Duration::from_secs(30)),
+        // `items.list` is a read of what the last scan stored, answered in milliseconds like `models.list`.
+        "initialize" | "models.list" | "status.get" | "items.list" => Some(Duration::from_secs(30)),
         "search" => Some(Duration::from_secs(60)),
         _ => None,
     }

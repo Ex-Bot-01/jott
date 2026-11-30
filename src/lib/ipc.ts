@@ -226,6 +226,8 @@ export interface IpcError {
     | 'badMode'
     /** No git Jott can use — none installed, the one chosen in Settings does not run, or it is too old. */
     | 'gitMissing'
+    /** A tick on the start page found its line no longer saying what np indexed; nothing was written. */
+    | 'changedOnDisk'
     /** A versions or sync step did not happen; the message is git's sentence or Jott's reason. */
     | 'history'
     | 'io'

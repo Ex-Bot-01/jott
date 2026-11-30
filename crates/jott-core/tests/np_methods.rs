@@ -6,7 +6,9 @@
 mod common;
 
 use common::{fixture_result, spawn, vault};
-use jott_core::np::methods::{embed, embeddings_disable, embeddings_enable, initialize, models_list, scan, search};
+use jott_core::np::methods::{
+    embed, embeddings_disable, embeddings_enable, initialize, items_list, models_list, scan, search, ItemsFilter,
+};
 use jott_core::np::outcomes::{EmbedOutcome, Mode, ModelState, ScanOutcome};
 use jott_core::np::{NpError, NpMissing};
 use serde_json::json;
@@ -963,4 +965,66 @@ fn the_reranker_is_listed_and_downloaded_apart_from_the_embedders() {
     let older = jott_core::np::outcomes::model_listing(&serde_json::json!({ "models": [], "models_dir_error": null }))
         .expect("an older listing still parses");
     assert_eq!(older.reranker, None);
+}
+// ---- items.list: the tasks np stored, read back for the start page.
+
+/// Every filter key goes out, present or null, so np never has to guess whether a missing one meant "no filter" or
+/// "this build forgot it"; and each item comes back with its anchor, nesting and date as np said them.
+#[tokio::test]
+async fn items_list_sends_every_filter_and_keeps_each_items_structure() {
+    let record = std::env::temp_dir().join(format!("jott-items-{}.ndjson", std::process::id()));
+    let _ = std::fs::remove_file(&record);
+    let (_d, client) = spawn(json!({
+        "record": record.display().to_string(),
+        "replies": {"items.list": {"indexed": true, "total": 3, "truncated": true, "items": [
+            {"path": "daily/2026-11-28.md", "title": "Friday", "line": 6, "text": "Send offer", "state": "open",
+             "marker": "[ ]", "anchor": "t-7f3a", "depth": 0, "parent_line": null,
+             "date": "2026-11-28", "date_source": "frontmatter"},
+            {"path": "daily/2026-11-28.md", "title": null, "line": 7, "text": "Check prices", "state": "done",
+             "marker": "[x]", "anchor": null, "depth": 1, "parent_line": 6,
+             "date": "2026-11-28", "date_source": "mtime"}
+        ]}}
+    }))
+    .await;
+
+    let filter = ItemsFilter {
+        state: vec!["open".into()],
+        prefix: Some("daily/".into()),
+        limit: Some(2),
+        ..ItemsFilter::default()
+    };
+    let answer = items_list(&client, &vault(), &filter).await.expect("np answered");
+    assert!(answer.indexed && answer.truncated);
+    assert_eq!(answer.total, 3, "np's count of every match, not the length of the page");
+    assert_eq!(answer.items.len(), 2);
+    let (first, second) = (&answer.items[0], &answer.items[1]);
+    assert_eq!((first.anchor.as_deref(), first.depth, first.parent_line), (Some("t-7f3a"), 0, None));
+    assert!(first.is_open() && first.has_written_date());
+    assert_eq!((second.anchor.as_deref(), second.depth, second.parent_line), (None, 1, Some(6)));
+    assert!(!second.is_open() && !second.has_written_date(), "an mtime day is a guess, not a written date");
+
+    let lines = std::fs::read_to_string(&record).expect("the stand-in recorded its calls");
+    let asked: Vec<serde_json::Value> = lines
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .map(|line| serde_json::from_str(line).expect("one call per line"))
+        .filter(|call: &serde_json::Value| call["method"] == json!("items.list"))
+        .collect();
+    assert_eq!(asked.len(), 1, "{lines}");
+    assert_eq!(
+        asked[0]["params"],
+        json!({"workspace": "/fake/vault", "state": ["open"], "since": null, "until": null, "prefix": "daily/",
+               "exclude": null, "anchor": null, "limit": 2}),
+    );
+    let _ = std::fs::remove_file(&record);
+    client.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn an_items_answer_without_its_items_is_a_shape_fault() {
+    let (_d, client) = spawn(json!({"replies": {"items.list": {"indexed": true, "total": 0}}})).await;
+    let fault = items_list(&client, &vault(), &ItemsFilter::default()).await.unwrap_err();
+    assert!(jott_core::np::is_shape_fault(&fault), "{fault}");
+    assert!(fault.message.contains("items.list"), "{fault}");
+    client.shutdown().await.unwrap();
 }

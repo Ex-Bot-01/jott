@@ -75,6 +75,9 @@ pub enum ErrorKind {
     /// No git Jott can use: none installed, the one chosen in Settings does not run, or it is older than the floor.
     /// The sentence names which, and the Settings panel carries the install route.
     GitMissing,
+    /// A one-line edit Jott was asked to make (a tick on the start page) found the line no longer saying what np
+    /// indexed. Nothing was written; the note has to be opened to see what it says now.
+    ChangedOnDisk,
     /// A versions or sync step did not happen: git's own sentence, or Jott's reason (a login in a remote address, a
     /// vault inside somebody else's repository, a remote whose history is unrelated).
     History,
@@ -165,6 +168,83 @@ impl IpcError {
         };
         IpcError { kind, message }
     }
+}
+
+/// One task, as the start page reads it: np's item in the window's spelling (np 0.9.0 `items.list`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ItemDto {
+    pub path: String,
+    pub title: Option<String>,
+    pub line: u64,
+    pub text: String,
+    /// `open`, `done` or `paused`.
+    pub state: String,
+    pub anchor: Option<String>,
+    pub depth: u64,
+    pub parent_line: Option<u64>,
+    pub date: String,
+    /// `frontmatter`, `filename` or `mtime`.
+    pub date_source: String,
+}
+
+impl From<crate::np::NpItem> for ItemDto {
+    fn from(item: crate::np::NpItem) -> ItemDto {
+        ItemDto {
+            path: item.path,
+            title: item.title,
+            line: item.line,
+            text: item.text,
+            state: item.state,
+            anchor: item.anchor,
+            depth: item.depth,
+            parent_line: item.parent_line,
+            date: item.date,
+            date_source: item.date_source,
+        }
+    }
+}
+
+/// `list_items`'s answer.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ItemsDto {
+    /// `false` when nobody has scanned this vault — the empty list then says nothing about what is open.
+    pub indexed: bool,
+    pub total: u64,
+    pub truncated: bool,
+    pub items: Vec<ItemDto>,
+}
+
+/// Which tasks the window asks for. Mirrors np's filter; absent fields are np's "no filter".
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ItemsQuery {
+    pub state: Vec<String>,
+    pub since: Option<String>,
+    pub until: Option<String>,
+    pub prefix: Option<String>,
+    pub exclude: Vec<String>,
+    pub anchor: Option<String>,
+    pub limit: Option<u64>,
+}
+
+/// What opening today did.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct TodayOutcome {
+    /// `daily/YYYY-MM-DD.md`.
+    pub rel: String,
+    /// `false` when the file was already there and nothing was written.
+    pub created: bool,
+    /// The day the carried tasks came from, when there was one.
+    pub carried_from: Option<String>,
+    pub carried: u64,
+    /// How many original lines got their new ID written onto them.
+    pub tagged: u64,
+    /// Carried tasks whose original line no longer said what np reported, so no ID went onto it. They are carried
+    /// anyway, as new tasks; their originals stay as they were.
+    pub untagged: u64,
 }
 
 /// One row of the tree, as the window sees it. `mtimeMs` rather than a timestamp object because a
@@ -1593,6 +1673,183 @@ impl VaultSession {
         let bytes = std::fs::read(&path).map_err(|e| IpcError::io(rel, e))?;
         let mtime_ms = path.metadata().and_then(|m| m.modified()).ok().map(|w| to_millis(&w)).unwrap_or(0);
         Ok(WriteResult { hash: crate::hashes::sha256_hex(&bytes), mtime_ms })
+    }
+}
+
+/// The daily loop (`docs/superpowers/specs/2026-11-30-daily-loop-design.md`): reading tasks from np, opening today's
+/// file with what the last day left open, and ticking a box. Jott writes; np reads (note-processor ADR 0011).
+impl VaultSession {
+    /// The tasks np stored at its last scan, filtered (np 0.9.0). An older np answers `npTooOld`.
+    pub async fn items(&self, query: ItemsQuery) -> Result<ItemsDto, IpcError> {
+        let started = std::time::Instant::now();
+        let filter = crate::np::ItemsFilter {
+            state: query.state,
+            since: query.since,
+            until: query.until,
+            prefix: query.prefix,
+            exclude: query.exclude,
+            anchor: query.anchor,
+            limit: query.limit,
+        };
+        let answer = self.pool.items_list(&self.vault, &filter).await.map_err(|fault| {
+            self.record_fault("items.list", started.elapsed(), fault.code, &fault.message);
+            IpcError::np_fault(&fault)
+        })?;
+        self.record("items.list", started.elapsed(), "applied");
+        Ok(ItemsDto {
+            indexed: answer.indexed,
+            total: answer.total,
+            truncated: answer.truncated,
+            items: answer.items.into_iter().map(ItemDto::from).collect(),
+        })
+    }
+
+    /// Today's file, created on first open with the open tasks of the last day that has a daily note.
+    ///
+    /// `today` is the window's local date: the day a person means is the day on their clock, not the machine's UTC.
+    /// When the file exists, nothing is written and nothing is asked. Otherwise np rescans first — so a note saved a
+    /// moment ago is counted — then every open task of every daily note of the last earlier day is carried, in reading
+    /// order. A carried task without an ID gets one, written onto its original line too, so original and copy are one
+    /// task; a line that no longer says what np reported keeps its bytes, and its task is carried as a new one.
+    pub async fn open_today(&self, today: &str) -> Result<TodayOutcome, IpcError> {
+        if crate::daily::parse_day(today).is_none() {
+            return Err(IpcError::io(today, "not a calendar day; Jott names daily notes YYYY-MM-DD"));
+        }
+        let rel = crate::daily::today_rel(today);
+        let path = self.vault.join(&rel);
+        if path.exists() {
+            return Ok(TodayOutcome { rel, created: false, carried_from: None, carried: 0, tagged: 0, untagged: 0 });
+        }
+
+        let started = std::time::Instant::now();
+        // A refused or locked scan is not a reason to refuse the day: np still answers from what it stored.
+        let _ = self.pool.scan(&self.vault).await;
+        self.record("scan", started.elapsed(), "applied");
+        let answer = self.items(ItemsQuery::default()).await?;
+        let items: Vec<crate::np::NpItem> = answer
+            .items
+            .into_iter()
+            .map(|item| crate::np::NpItem {
+                path: item.path,
+                title: item.title,
+                line: item.line,
+                text: item.text,
+                state: item.state,
+                marker: None,
+                anchor: item.anchor,
+                depth: item.depth,
+                parent_line: item.parent_line,
+                date: item.date,
+                date_source: item.date_source,
+            })
+            .collect();
+        let mut taken: std::collections::HashSet<String> =
+            items.iter().filter_map(|item| item.anchor.clone()).collect();
+        let carried_from = crate::daily::last_day(&items, today);
+        let mut carried = match &carried_from {
+            Some(day) => crate::daily::carry(&items, day),
+            None => Vec::new(),
+        };
+
+        // Mint and tag, one write per source note.
+        let mut tagged = 0u64;
+        let mut untagged = 0u64;
+        let mut by_source: std::collections::BTreeMap<String, Vec<usize>> = std::collections::BTreeMap::new();
+        for (index, task) in carried.iter_mut().enumerate() {
+            if task.anchor.is_none() {
+                let anchor = crate::daily::mint_anchor(&taken);
+                taken.insert(anchor.clone());
+                task.anchor = Some(anchor);
+                by_source.entry(task.source.clone()).or_default().push(index);
+            }
+        }
+        for (source, indexes) in by_source {
+            let Ok(mut bytes) = files::read_note(&self.vault, &source) else {
+                untagged += indexes.len() as u64;
+                continue;
+            };
+            let mut changed = false;
+            for index in indexes {
+                let task = &carried[index];
+                let anchor = task.anchor.as_deref().unwrap_or_default();
+                match crate::daily::tag_line(&bytes, task.line, &task.text, anchor) {
+                    Some(next) => {
+                        bytes = next;
+                        changed = true;
+                        tagged += 1;
+                    }
+                    None => untagged += 1,
+                }
+            }
+            if changed {
+                if let Err(e) = files::write_note(&self.vault, &source, &bytes) {
+                    self.local(LocalRecord::new("write-failed").with_rel(&source).with_detail(e.to_string()));
+                    return Err(e.into());
+                }
+                self.local(LocalRecord::new("save").with_rel(&source).with_bytes(bytes.len() as u64));
+                self.queue.note_saved(&source);
+            }
+        }
+
+        let text = crate::daily::render_today(today, &carried)
+            .ok_or_else(|| IpcError::io(&rel, "not a calendar day"))?;
+        files::create_note(&self.vault, &rel).map_err(IpcError::from)?;
+        if let Err(e) = files::write_note(&self.vault, &rel, text.as_bytes()) {
+            self.local(LocalRecord::new("write-failed").with_rel(&rel).with_detail(e.to_string()));
+            return Err(e.into());
+        }
+        self.local(LocalRecord::new("created").with_rel(&rel).with_bytes(text.len() as u64));
+        self.queue.note_saved(&rel);
+        self.history.touch();
+        Ok(TodayOutcome {
+            rel,
+            created: true,
+            carried_from,
+            carried: carried.len() as u64,
+            tagged,
+            untagged,
+        })
+    }
+
+    /// A further note for `today`: `daily/<today>-<title or n>.md`, with the date and heading already in it.
+    pub fn new_day_note(&self, today: &str, title: Option<&str>) -> Result<String, IpcError> {
+        let text = crate::daily::render_day_note(today, title)
+            .ok_or_else(|| IpcError::io(today, "not a calendar day; Jott names daily notes YYYY-MM-DD"))?;
+        let rel = crate::daily::day_note_rel(today, title, |rel| self.vault.join(rel).exists());
+        files::create_note(&self.vault, &rel).map_err(IpcError::from)?;
+        files::write_note(&self.vault, &rel, text.as_bytes()).map_err(IpcError::from)?;
+        self.local(LocalRecord::new("created").with_rel(&rel).with_bytes(text.len() as u64));
+        self.queue.note_saved(&rel);
+        self.history.touch();
+        Ok(rel)
+    }
+
+    /// Tick or untick one task's box, in the note it is written in.
+    ///
+    /// `text` is what np reported for that line; a line that no longer holds it is refused as `changedOnDisk` rather
+    /// than ticked, because the box on it may belong to a different task now. An unchanged box writes nothing.
+    pub fn set_task_done(&self, rel: &str, line: u64, text: &str, done: bool) -> Result<WriteResult, IpcError> {
+        let bytes = files::read_note(&self.vault, rel).map_err(IpcError::from)?;
+        match crate::daily::tick(&bytes, line, text, done) {
+            Err(crate::daily::TickRefusal::Moved) => Err(IpcError {
+                kind: ErrorKind::ChangedOnDisk,
+                message: format!(
+                    "line {line} of {rel} no longer says \"{text}\" — the note changed since it was indexed, so Jott \
+                     left it alone. Open the note to tick it there."
+                ),
+            }),
+            Ok(None) => self.write_result(rel),
+            Ok(Some(next)) => {
+                if let Err(e) = files::write_note(&self.vault, rel, &next) {
+                    self.local(LocalRecord::new("write-failed").with_rel(rel).with_detail(e.to_string()));
+                    return Err(e.into());
+                }
+                self.local(LocalRecord::new("save").with_rel(rel).with_bytes(next.len() as u64));
+                self.queue.note_saved(rel);
+                self.history.touch();
+                self.write_result(rel)
+            }
+        }
     }
 }
 

@@ -753,6 +753,42 @@ async fn what_the_window_receives_is_named_exactly_as_ipc_ts_says() {
     // A refusal is one sentence, verbatim, with nothing added around it.
     let refused = serde_json::to_value(IngestEvent::Refused { message: "vault is locked by another process".into() }).expect("refused");
     assert_eq!(refused, json!({ "refused": { "message": "vault is locked by another process" } }));
+
+    // The start page's tasks and what opening today did, which `src/lib/Today.svelte` reads.
+    let items = serde_json::to_value(ipc::ItemsDto {
+        indexed: true,
+        total: 1,
+        truncated: false,
+        items: vec![ipc::ItemDto {
+            path: "daily/2026-11-28.md".into(),
+            title: None,
+            line: 7,
+            text: "Check prices".into(),
+            state: "open".into(),
+            anchor: Some("t-7f3a".into()),
+            depth: 1,
+            parent_line: Some(6),
+            date: "2026-11-28".into(),
+            date_source: "filename".into(),
+        }],
+    })
+    .expect("items");
+    assert_eq!(items, json!({ "indexed": true, "total": 1, "truncated": false, "items": [{
+        "path": "daily/2026-11-28.md", "title": null, "line": 7, "text": "Check prices", "state": "open",
+        "anchor": "t-7f3a", "depth": 1, "parentLine": 6, "date": "2026-11-28", "dateSource": "filename" }] }));
+    let query: ipc::ItemsQuery = serde_json::from_value(json!({ "state": ["open"], "since": "2026-11-16" })).expect("query");
+    assert_eq!((query.state, query.since.as_deref(), query.exclude.len()), (vec!["open".to_string()], Some("2026-11-16"), 0));
+    let today = serde_json::to_value(ipc::TodayOutcome {
+        rel: "daily/2026-11-30.md".into(),
+        created: true,
+        carried_from: Some("2026-11-28".into()),
+        carried: 3,
+        tagged: 2,
+        untagged: 0,
+    })
+    .expect("today");
+    assert_eq!(today, json!({ "rel": "daily/2026-11-30.md", "created": true, "carriedFrom": "2026-11-28",
+                              "carried": 3, "tagged": 2, "untagged": 0 }));
 }
 
 #[tokio::test]
@@ -1519,6 +1555,7 @@ fn every_error_kind_the_window_can_receive() {
         ErrorKind::NpRefused,
         ErrorKind::NpTooOld,
         ErrorKind::GitMissing,
+        ErrorKind::ChangedOnDisk,
         ErrorKind::History,
         ErrorKind::Io,
     ];
@@ -1530,7 +1567,7 @@ fn every_error_kind_the_window_can_receive() {
         spellings,
         vec![
             "escapesRoot", "notFound", "alreadyExists", "intoItself", "tooLarge", "notUtf8", "npGenerated",
-            "reservedName", "noVault", "npGone", "npRefused", "npTooOld", "gitMissing", "history", "io"
+            "reservedName", "noVault", "npGone", "npRefused", "npTooOld", "gitMissing", "changedOnDisk", "history", "io"
         ]
     );
 }
