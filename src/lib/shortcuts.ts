@@ -7,6 +7,7 @@
  */
 
 export type Shortcut =
+  | 'today'
   | 'new-note'
   | 'new-folder'
   | 'rename'
@@ -38,6 +39,9 @@ export function shortcutFor(event: KeyLike): Shortcut | null {
   switch (key) {
     case 'n':
       return 'new-note'
+    // Ctrl+T: back to today's tasks, which is closing the note — the start page is what an empty pane shows.
+    case 't':
+      return 'today'
     case 'r':
       return 'rename'
     case 'f':

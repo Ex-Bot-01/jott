@@ -11,6 +11,7 @@
   import Diagnostics from './lib/Diagnostics.svelte'
   import Tree from './lib/Tree.svelte'
   import Editor from './lib/Editor.svelte'
+  import Today from './lib/Today.svelte'
   import StatusLine from './lib/StatusLine.svelte'
   import {
   actionsFor,
@@ -68,6 +69,8 @@
 
   let registry = $state<RegistryInfo | null>(null)
   let listing = $state<VaultListing | null>(null)
+  /** Bumped on every re-list, which is what follows np indexing something: the start page reads its tasks again. */
+  let todaySignal = $state(0)
   /** Open folders, for this run of the app (§9). A `Set` that gets replaced rather than mutated. */
   let openFolders = $state<Set<string>>(new Set())
   let selected = $state<string | null>(null)
@@ -470,6 +473,7 @@
   async function refresh() {
     const next = await call(ipc.listVault)
     listing = next
+    todaySignal += 1
     void askOffer()
     void askModel()
   }
@@ -771,6 +775,10 @@
       if (shortcut === 'search') {
         searchBox?.focus()
         searchBox?.select()
+        return
+      }
+      if (shortcut === 'today') {
+        closeNote()
         return
       }
       if (shortcut === 'new-note') createInToolbar('new')
@@ -1502,6 +1510,15 @@
              whatever had just been clicked. -->
         <button
           type="button"
+          title="Today's tasks (Ctrl+T)"
+          data-testid="toolbar-today"
+          disabled={listing === null}
+          onclick={closeNote}
+        >
+          today
+        </button>
+        <button
+          type="button"
           title="New note in {destination.label} (Ctrl+N)"
           data-testid="toolbar-new-note"
           onclick={() => createInToolbar('new')}
@@ -1923,6 +1940,11 @@
       </div>
     {/if}
 
+    {#if listing && selected === null}
+      <!-- With a folder open and no note on screen, the pane is the start page. A tick there can never meet unsaved
+           typing, because no note is open while it shows. -->
+      <Today vault={listing.vault} refreshSignal={todaySignal} onopen={(rel) => void openNote(rel)} onchanged={scheduleRelist} />
+    {:else}
     <Editor
       saveSignal={saveSignal}
       highlight={hitQuery}
@@ -1956,6 +1978,7 @@
       }}
       onkeep={() => (keptRel = selected)}
     />
+    {/if}
   </section>
 
   <!-- The drawer is deliberately *before* the status line: both are auto-placed rows of `.window`, so this order is

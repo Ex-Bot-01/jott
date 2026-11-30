@@ -50,7 +50,26 @@ export function fixtureVault(): File[] {
     note('field-log/2026-11-15.md', '# Field log — 15 November\n\nFrost. No kestrel. The buzzards came back before eight.\n', 'Waiting'),
     { rel: 'field-log/gatepost.png', kind: 'Image', size: 240_118, mtimeMs: now() - DAY, state: null, text: '', diskText: '', diskMtime: now() - DAY },
     { rel: 'scratch.txt', kind: 'Attachment', size: 82, mtimeMs: now() - 3 * DAY, state: null, text: 'not a note', diskText: 'not a note', diskMtime: now() - 3 * DAY },
+    // Two days ago's daily notes, so the start page has something to carry: a task with an ID, a subtask without one,
+    // a ticked task that stays behind, and a second note of the same day.
+    { rel: 'daily', kind: 'Folder', size: 0, mtimeMs: now() - 2 * DAY, state: null, text: '', diskText: '', diskMtime: now() - 2 * DAY },
+    note(
+      `daily/${daysAgo(2)}.md`,
+      `---\ndate: ${daysAgo(2)}\n---\n# Two days ago\n\n## Today\n<!-- np:todo:start -->\n` +
+        `- [ ] Send the offer to Anna ^t-7f3a\n  - [ ] Check last year's prices\n- [x] Book the meeting room ^t-b2c4\n` +
+        `<!-- np:todo:end -->\n\n## Notes\n\nThe printer is out of toner.\n- [ ] Order toner\n`,
+    ),
+    note(`daily/${daysAgo(2)}-customer-call.md`, `---\ndate: ${daysAgo(2)}\n---\n# Customer call\n\n- [ ] Send the minutes\n`),
+    { rel: 'projects', kind: 'Folder', size: 0, mtimeMs: now() - 5 * DAY, state: null, text: '', diskText: '', diskMtime: now() - 5 * DAY },
+    note('projects/garden.md', '# Garden\n\n- [ ] Prune the apple tree ^t-q9w2\n- [ ] Order bulbs\n'),
   ]
+}
+
+/** A local `YYYY-MM-DD`, `n` days before now. */
+function daysAgo(n: number): string {
+  const at = new Date(now() - n * DAY)
+  const pad = (v: number) => String(v).padStart(2, '0')
+  return `${at.getFullYear()}-${pad(at.getMonth() + 1)}-${pad(at.getDate())}`
 }
 
 /** The in-memory vault. Mutations from the toolbar and the editor land here, so a click visibly does something. */

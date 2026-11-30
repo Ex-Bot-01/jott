@@ -22,7 +22,10 @@ import type {
   VaultListing,
   Version,
   WriteResult,
+  Item,
+  TodayOutcome,
 } from '../lib/ipc'
+import { localDay } from '../lib/today'
 import { bus, fixtureVault, listing, scenarioFrom, vault, type Scenario } from './harnessState'
 
 const scenario: Scenario = scenarioFrom(typeof location === 'undefined' ? '' : location.search)
@@ -290,6 +293,79 @@ function fakeVersion(message: string) {
   }
 }
 
+/** Checkbox rows the way np 0.9.0 reads them: marker, text, an optional `^t-…` at the end, and nesting by indent. */
+const TASK = /^(\s*)[-*+] \[( |x|X|-)\] (.*?)(?:\s+\^(t-[0-9a-z]{4,12}))?\s*$/
+function harnessItems(): Item[] {
+  const out: Item[] = []
+  for (const file of vault.files) {
+    if (file.kind !== 'Note') continue
+    const front = /^---\ndate: (\d{4}-\d{2}-\d{2})/.exec(file.text)?.[1]
+    const named = /(?:^|\/)(\d{4}-\d{2}-\d{2})(?:[-_. ]|\.md$)/.exec(file.rel)?.[1]
+    const date = front ?? named ?? localDay(new Date(file.mtimeMs ?? Date.now()))
+    const dateSource: Item['dateSource'] = front ? 'frontmatter' : named ? 'filename' : 'mtime'
+    const stack: { indent: number; line: number }[] = []
+    file.text.split('\n').forEach((raw, index) => {
+      const text = raw.replace(/\r$/, '')
+      if (text.trim() === '') return
+      if (text.startsWith('#')) stack.length = 0
+      const indent = /^\s*/.exec(text)?.[0].replace(/\t/g, '    ').length ?? 0
+      while (stack.length && stack[stack.length - 1].indent >= indent) stack.pop()
+      const m = TASK.exec(text)
+      if (!m) return
+      const marker = m[2]
+      const parent = stack[stack.length - 1]
+      out.push({
+        path: file.rel, title: null, line: index + 1, text: m[3], anchor: m[4] ?? null,
+        state: marker === ' ' ? 'open' : marker === '-' ? 'paused' : 'done',
+        depth: stack.length, parentLine: parent ? parent.line : null, date, dateSource,
+      })
+      if (marker === ' ') stack.push({ indent, line: index + 1 })
+    })
+  }
+  return out.sort((a, b) => (a.date !== b.date ? (a.date < b.date ? 1 : -1) : a.path < b.path ? -1 : a.path > b.path ? 1 : a.line - b.line))
+}
+
+const WEEKDAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday']
+const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December']
+function dayHeading(day: string): string {
+  const at = new Date(`${day}T12:00:00Z`)
+  return `${WEEKDAYS[at.getUTCDay()]}, ${at.getUTCDate()} ${MONTHS[at.getUTCMonth()]} ${at.getUTCFullYear()}`
+}
+
+function addNote(rel: string, text: string) {
+  vault.files.push({ rel, kind: 'Note', size: text.length, mtimeMs: Date.now(), state: 'Waiting', text, diskText: text, diskMtime: Date.now() })
+}
+
+/** Core's `open_today`, small: carry every open task of the last earlier day's daily notes, tag the untagged
+ *  originals, write today's file. */
+function harnessOpenToday(today: string): TodayOutcome {
+  const rel = `daily/${today}.md`
+  if (vault.find(rel)) return { rel, created: false, carriedFrom: null, carried: 0, tagged: 0, untagged: 0 }
+  const items = harnessItems()
+  const daily = (i: Item) => /^daily\/\d{4}-\d{2}-\d{2}(-.*)?\.md$/.test(i.path) && i.dateSource !== 'mtime'
+  const last = items.filter((i) => daily(i) && i.date < today).map((i) => i.date).sort().pop() ?? null
+  const carried = last ? items.filter((i) => daily(i) && i.date === last && i.state === 'open') : []
+  carried.sort((a, b) => (a.path === b.path ? a.line - b.line : a.path.replace(/\.md$/, '') < b.path.replace(/\.md$/, '') ? -1 : 1))
+  let tagged = 0
+  const lines: string[] = []
+  for (const task of carried) {
+    if (!task.anchor) {
+      task.anchor = `t-${Math.random().toString(36).slice(2, 8).padEnd(6, '0')}`
+      const file = vault.find(task.path)
+      if (file) {
+        const rows = file.text.split('\n')
+        rows[task.line - 1] = `${rows[task.line - 1]} ^${task.anchor}`
+        vault.touch(file, rows.join('\n'))
+        tagged += 1
+      }
+    }
+    lines.push(`${'  '.repeat(Math.min(task.depth, 1))}- [ ] ${task.text} ^${task.anchor}`)
+  }
+  const fence = lines.map((l) => `${l}\n`).join('')
+  addNote(rel, `---\ndate: ${today}\n---\n# ${dayHeading(today)}\n\n## Today\n<!-- np:todo:start -->\n${fence}<!-- np:todo:end -->\n\n## Notes\n\n`)
+  return { rel, created: true, carriedFrom: last, carried: carried.length, tagged, untagged: 0 }
+}
+
 /** Commands the window may call. An unknown name throws the way a missing command would, rather than answering null:
  *  a harness that quietly succeeds where core refuses is how a UI bug hides until somebody's real folder. */
 export async function invoke<T>(cmd: string, args: Record<string, unknown> = {}): Promise<T> {
@@ -369,6 +445,41 @@ export async function invoke<T>(cmd: string, args: Record<string, unknown> = {})
       case 'mirror_buffer':
       case 'discard_mirror':
         return undefined
+      case 'list_items': {
+        const query = (args.query ?? {}) as { state?: string[]; since?: string; until?: string; prefix?: string; exclude?: string[] }
+        const items = harnessItems().filter(
+          (i) =>
+            (!query.state?.length || query.state.includes(i.state)) &&
+            (!query.since || i.date >= query.since) &&
+            (!query.until || i.date <= query.until) &&
+            (!query.prefix || i.path.startsWith(query.prefix)) &&
+            !(query.exclude ?? []).some((p) => i.path.startsWith(p)),
+        )
+        return { indexed: true, total: items.length, truncated: false, items }
+      }
+      case 'open_today':
+        return harnessOpenToday(String(args.today ?? localDay()))
+      case 'new_day_note': {
+        const today = String(args.today ?? localDay())
+        const title = args.title ? String(args.title) : null
+        const slug = title ? title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') : ''
+        let name = slug ? `daily/${today}-${slug}.md` : `daily/${today}-2.md`
+        for (let n = 2; vault.find(name); n += 1) name = `daily/${today}-${slug ? `${slug}-` : ''}${n}.md`
+        addNote(name, `---\ndate: ${today}\n---\n# ${title ? `${title} — ` : ''}${dayHeading(today)}\n\n`)
+        return name
+      }
+      case 'set_task_done': {
+        const file = vault.find(rel)
+        const rows = file ? file.text.split('\n') : []
+        const row = rows[Number(args.line) - 1] ?? ''
+        const m = TASK.exec(row)
+        if (!file || !m || m[3] !== String(args.text ?? '')) {
+          throw { kind: 'changedOnDisk', message: `line ${String(args.line)} of ${rel} no longer says "${String(args.text)}"` }
+        }
+        rows[Number(args.line) - 1] = row.replace(/\[( |x|X)\]/, args.done ? '[x]' : '[ ]')
+        vault.touch(file, rows.join('\n'))
+        return { hash: `h${file.text.length}`, mtimeMs: Date.now() } satisfies WriteResult
+      }
       case 'search_vault':
         return search(String(args.query ?? ''), Boolean(args.prefix), String(args.mode ?? 'hybrid'), Boolean(args.rerank))
       case 'reranker_status':

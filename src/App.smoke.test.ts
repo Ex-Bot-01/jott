@@ -38,6 +38,8 @@ const confirmed = vi.hoisted(() => ({ current: false }))
 const commands = vi.hoisted(() => [] as string[])
 /** Every argument set the window sent to `search_vault`, so a test can see what actually crossed the wire. */
 const searchCalls = vi.hoisted(() => [] as Record<string, unknown>[])
+/** The start page's side of the wire: what `list_items` answers, and every tick the window sent. */
+const todayStub = vi.hoisted(() => ({ items: [] as Record<string, unknown>[], ticks: [] as Record<string, unknown>[], refuse: false }))
 /** Two hits for `kaffee`, which the ranking model (np 0.7.0) swaps when the window asks it to — the one query in this
     stub with enough results for the second step to run. */
 const rerankStub = vi.hoisted(() => ({ on: false }))
@@ -573,6 +575,15 @@ vi.mock('@tauri-apps/api/core', () => ({
           topNDefault: 5,
           configPath: null,
         })
+      case 'open_today':
+        return Promise.resolve({ rel: `daily/${String(args?.today)}.md`, created: false, carriedFrom: null, carried: 0, tagged: 0, untagged: 0 })
+      case 'list_items':
+        return Promise.resolve({ indexed: true, total: todayStub.items.length, truncated: false, items: todayStub.items })
+      case 'set_task_done':
+        todayStub.ticks.push({ ...args })
+        return todayStub.refuse
+          ? Promise.reject({ kind: 'changedOnDisk', message: 'line 6 of daily/x.md no longer says "Send offer"' })
+          : Promise.resolve({ hash: 'h', mtimeMs: 1 })
       default:
         return Promise.reject(new Error(`the window asked for a command nobody stubbed: ${cmd}`))
     }
@@ -756,6 +767,9 @@ async function start(): Promise<{ errors: unknown[]; app: Component }> {
 describe('the window mounts', () => {
   beforeEach(() => {
     commands.length = 0
+    todayStub.items = []
+    todayStub.ticks = []
+    todayStub.refuse = false
     searchCalls.length = 0
     rerankStub.on = false
     widening.on = false
@@ -2102,6 +2116,36 @@ describe('the window mounts', () => {
   })
 
 
+  it('ticks a task on the start page through core, and says so when its line moved', async () => {
+    scenario.current = 'vault'
+    const now = new Date()
+    const pad = (n: number) => String(n).padStart(2, '0')
+    const today = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`
+    const row = (line: number, text: string, parentLine: number | null) => ({
+      path: `daily/${today}.md`, title: null, line, text, state: 'open', anchor: `t-${line}aaaa`,
+      depth: parentLine === null ? 0 : 1, parentLine, date: today, dateSource: 'frontmatter',
+    })
+    todayStub.items = [row(8, 'Send offer', null), row(9, 'Check prices', 8)]
+    const { errors } = await start()
+
+    await vi.waitFor(() => expect(document.querySelectorAll('[data-testid="today-task"]').length).toBe(2), { timeout: 2000 })
+    expect(commands).toContain('open_today')
+    const boxes = () => [...document.querySelectorAll('[data-testid="today"] input[type="checkbox"]')] as HTMLInputElement[]
+    expect(boxes().map((b) => b.getAttribute('aria-label'))).toEqual(['Send offer', 'Check prices'])
+
+    boxes()[1].click()
+    await vi.waitFor(() => expect(todayStub.ticks.length).toBe(1), { timeout: 2000 })
+    // What np reported for the line travels with the tick, so core can refuse a line that says something else now.
+    expect(todayStub.ticks[0]).toEqual({ rel: `daily/${today}.md`, line: 9, text: 'Check prices', done: true })
+    await vi.waitFor(() => expect(boxes()[1].checked).toBe(true), { timeout: 2000 })
+
+    todayStub.refuse = true
+    boxes()[0].click()
+    await vi.waitFor(() => expect(document.querySelector('[data-testid="today"] [role="status"]')?.textContent).toContain('no longer says'), { timeout: 2000 })
+    expect(boxes()[0].checked, 'a refused tick does not stay drawn as ticked').toBe(false)
+    expect(errors).toEqual([])
+  })
+
   it('closes the note that is open', async () => {
     // The ask: "I see no close or X button where I can close my current note." There was not one, and there was no
     // other way out either — `selected` only ever changed by clicking another row.
@@ -2119,7 +2163,7 @@ describe('the window mounts', () => {
     close()!.dispatchEvent(new MouseEvent('click', { bubbles: true }))
 
     await vi.waitFor(() => expect(document.querySelector('.cm > .cm-editor')).toBeNull(), { timeout: 2000 })
-    expect(document.querySelector('[data-testid="no-note"]'), 'an empty editor says what to do next').not.toBeNull()
+    expect(document.querySelector('[data-testid="today"]'), 'with a folder open, the empty pane is the start page').not.toBeNull()
     expect(close()!.disabled, 'and the button knows there is nothing open now').toBe(true)
     // Closing is not saving. Nothing was dirty, and even so: no write went anywhere.
     expect(commands).not.toContain('save_note')

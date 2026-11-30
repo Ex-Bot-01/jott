@@ -38,6 +38,11 @@ describe('the modified keys', () => {
     expect(shortcutFor(key({ metaKey: true, shiftKey: true, key: 'd' }))).toBe('diagnostics')
   })
 
+  it('takes Ctrl+T back to today', () => {
+    expect(shortcutFor(key({ ctrlKey: true, key: 't' }))).toBe('today')
+    expect(shortcutFor(key({ key: 't' }))).toBeNull()
+  })
+
   it('does not read Ctrl+Shift+N as Ctrl+N', () => {
     // Two bindings on one letter, told apart by Shift. Collapsing them would make "new folder" unreachable.
     expect(shortcutFor(key({ ctrlKey: true, shiftKey: true, key: 'n' }))).toBe('new-folder')
@@ -45,7 +50,8 @@ describe('the modified keys', () => {
   })
 
   it('leaves every other combination alone', () => {
-    expect(shortcutFor(key({ ctrlKey: true, key: 't' }))).toBeNull()
+    expect(shortcutFor(key({ ctrlKey: true, key: 'q' }))).toBeNull()
+    expect(shortcutFor(key({ ctrlKey: true, shiftKey: true, key: 't' }))).toBeNull()
     expect(shortcutFor(key({ ctrlKey: true, shiftKey: true, key: 's' }))).toBeNull()
     expect(shortcutFor(key({ key: 's' }))).toBeNull()
   })
