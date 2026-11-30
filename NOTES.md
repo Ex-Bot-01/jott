@@ -134,3 +134,15 @@ single machine's tokens/sec "is an anecdote". So the number is not dropped into 
 What replaces it: Jott derives any time estimate from **np's live progress counters** (`chunks_done`,
 `chunks_total`, `since_ms`) on the machine actually running, and never states a duration we have not
 measured there.
+
+## Decisions said (daily loop)
+
+17. Jott becomes a second brain on top of np. Jott opens on today's tasks, generated from the notes. Each day gets a
+    dated file. An LLM later cleans notes up (the original is always kept) and proposes tomorrow's list. Unticked
+    tasks carry over, and tasks can have subtasks. np stays an indexer: Jott writes, np reads (note-processor
+    ADR 0011). LLM: a configurable OpenAI-compatible endpoint, run from a **Finish day** button. Daily files:
+    `daily/YYYY-MM-DD.md` plus further dated notes. Task IDs are visible (`^t-7f3a`). Tasks that fall out of the
+    window go to a backlog. Design for round 1: `docs/superpowers/specs/2026-11-30-daily-loop-design.md`.
+18. Carry-over takes the open tasks of **every daily note of the last day written**, not only the main file.
+19. When an untagged task is carried, **its new ID is written onto the original line too**, so original and copy
+    are one task. A line that no longer says what np reported is left alone, and its task is carried untagged.
