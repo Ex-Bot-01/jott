@@ -723,7 +723,21 @@ function historyFixture(over: Record<string, unknown> = {}): Record<string, unkn
   } as Record<string, unknown> & { git: Record<string, unknown> }
 }
 
+/** The window the previous test mounted, and the Svelte runtime that mounted it. Each test gets a fresh window, and
+ *  the old one has to go: left mounted, its timers (the download poll every 1.5 s) keep calling commands into the next
+ *  test's log. `vi.resetModules()` gives every window its own copy of the runtime, so only that copy's `unmount`
+ *  can tear it down — this file's own import belongs to a different one. */
+let mounted: { app: Component; unmount: (app: Component) => void } | null = null
+
 async function start(): Promise<{ errors: unknown[]; app: Component }> {
+  if (mounted) {
+    try {
+      mounted.unmount(mounted.app)
+    } catch {
+      // A test that unmounted its own window already did this.
+    }
+    mounted = null
+  }
   document.body.innerHTML = '<div id="app"></div><div id="boot"><p>Jott is starting…</p></div>'
   const errors: unknown[] = []
   vi.spyOn(console, 'error').mockImplementation((...seen: unknown[]) => {
@@ -735,6 +749,7 @@ async function start(): Promise<{ errors: unknown[]; app: Component }> {
   vi.resetModules()
   // `main.ts` default-exports what `mount()` returned, which is exactly what `unmount()` takes.
   const app = (await import('./main')).default as Component
+  mounted = { app, unmount: (await import('svelte')).unmount }
   return { errors, app }
 }
 
