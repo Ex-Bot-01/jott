@@ -44,9 +44,10 @@ pub const MIN_NP_VERSION: (u64, u64, u64) = (0, 5, 1);
 ///
 /// Two keys appeared on a `scan` answer back in 0.6.0 (`attachments`, `attachment_examples`) and Jott still ignores
 /// both: `ScanReport` has no `deny_unknown_fields`, so an added key is silence rather than a fault, which is the
-/// direction of tolerance issue #11 wanted kept. The floor stays 0.5.1 on purpose — only the optional rerank stage
-/// needs 0.7.0, Jott detects it, and raising the floor would refuse a person whose np works.
-pub const NP_RELEASE_VERSION: &str = "0.7.0";
+/// direction of tolerance issue #11 wanted kept. The floor stays 0.5.1 on purpose — the optional rerank stage needs
+/// 0.7.0 and the start page's `items.list` needs 0.9.0, Jott detects both from `initialize`'s method list, and raising
+/// the floor would refuse a person whose np works for everything else.
+pub const NP_RELEASE_VERSION: &str = "0.9.0";
 
 /// The floor as a sentence fragment: `0.5.1`. Spelled once so a refusal and an install hint cannot quote different
 /// numbers at the same person.
