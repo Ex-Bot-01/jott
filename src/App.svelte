@@ -2324,6 +2324,16 @@
   /* The one paragraph in the sidebar that explains rather than warns. It had no rule at all — a bare `<p>` against the
      window edge, in full-strength ink, at the same size as the file names above it, so the sentence that decides
      whether a folder of `.pdf`s is mysterious read as part of the list. */
+  /* The tree and the result list are the parts of the sidebar that may scroll; everything around them (the tools
+     above, the notices and the legend below) keeps its height. Without `min-height: 0` a flex item will not shrink
+     below its content, so in a short window the column grew past its grid row and its last lines were painted over
+     the status strip. `flex-grow` stays 0, so a window with room lays out exactly as before. */
+  .tree-host,
+  .results {
+    flex: 0 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+  }
   .formats {
     margin: 0.15rem 0 0.3rem;
     padding-inline: 0.7rem;
