@@ -782,6 +782,10 @@
         closeNote()
         return
       }
+      if (shortcut === 'today-note') {
+        await openTodayNote()
+        return
+      }
       if (shortcut === 'new-note') createInToolbar('new')
       else if (shortcut === 'new-folder') createInToolbar('folder')
       else runAction('rename')
@@ -1261,6 +1265,19 @@
       folder: destination.folder,
       blocked: createBlocked(listing !== null),
     }
+  }
+
+  let caretToEnd = $state<{ rel: string; token: number } | null>(null)
+
+  /** Ctrl+Shift+T: today's daily note (made now if it does not exist yet), with the caret at its end. */
+  async function openTodayNote() {
+    if (listing === null) return
+    const opened = await call(() => ipc.openToday(localDay()))
+    if (!opened) return
+    if (opened.created) scheduleRelist()
+    // Asked for before the note opens, so the editor finds the request waiting when its view is built.
+    caretToEnd = { rel: opened.rel, token: (caretToEnd?.token ?? 0) + 1 }
+    if (selected !== opened.rel) await openNote(opened.rel)
   }
 
   /** What `+ note` offers in `folder` before anyone types: Enter takes it, typing replaces it (`suggestNoteName`). */
@@ -1970,6 +1987,7 @@
       highlightPrefix={prefixOn}
       readonly={note?.readonly ?? false}
       notes={listing?.nodes ?? []}
+      {caretToEnd}
       openFolder={() => void pickFolder()}
       rel={selected}
       {note}

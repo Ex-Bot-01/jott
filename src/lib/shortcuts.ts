@@ -8,6 +8,7 @@
 
 export type Shortcut =
   | 'today'
+  | 'today-note'
   | 'new-note'
   | 'new-folder'
   | 'rename'
@@ -32,6 +33,9 @@ export function shortcutFor(event: KeyLike): Shortcut | null {
         return 'new-folder'
       case 'd':
         return 'diagnostics'
+      // Ctrl+Shift+T: today's daily note, caret at its end — somewhere to write a passing thought from any screen.
+      case 't':
+        return 'today-note'
       default:
         return null
     }

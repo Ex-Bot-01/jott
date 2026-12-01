@@ -66,6 +66,7 @@
     onkeep,
     openFolder,
     notes = [],
+    caretToEnd = null,
   }: {
     rel: string | null
     /** What the file said when this buffer was filled — and what a reload replaces the buffer with. */
@@ -106,7 +107,28 @@
     /** The folder's listing, for completing a link to another note. Read when the list opens, so a note created a
      *  moment ago is already offered. */
     notes?: NodeEntry[]
+    /** Put the caret at the end of `rel` and focus it, once per `token`: Ctrl+Shift+T lands at the end of today's
+     *  note, which is the end of its Notes section, ready to type. */
+    caretToEnd?: { rel: string; token: number } | null
   } = $props()
+
+  let caretDone = 0
+
+  /** Honour `caretToEnd` if it is for the note in this view and has not been used yet. */
+  function placeRequestedCaret() {
+    const ask = untrack(() => caretToEnd)
+    if (!view || !ask || ask.token === caretDone || ask.rel !== untrack(() => rel)) return
+    caretDone = ask.token
+    const end = view.state.doc.length
+    view.dispatch({ selection: { anchor: end }, effects: EditorView.scrollIntoView(end, { y: 'end' }) })
+    view.focus()
+  }
+
+  // The request can arrive for a note that is already open (no reopen follows), or just before one opens.
+  $effect(() => {
+    void caretToEnd
+    placeRequestedCaret()
+  })
 
   /** `[[` or `](` opens a list of the folder's notes; choosing one writes a standard markdown link (`linkComplete.ts`). */
   function completeLink(context: CompletionContext): CompletionResult | null {
@@ -434,6 +456,7 @@
       parent: host,
     })
     marks = activeMarks(view.state)
+    placeRequestedCaret()
   }
 
   // Which note these numbers describe. Hashing is async and a fast switch (or a save that finishes after

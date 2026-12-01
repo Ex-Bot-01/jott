@@ -2368,6 +2368,22 @@ describe('the window mounts', () => {
     expect(errors).toEqual([])
   })
 
+  it('opens today’s note on Ctrl+Shift+T with the caret at its end (issue #34)', async () => {
+    scenario.current = 'vault'
+    const { errors } = await start()
+    await vi.waitFor(() => expect(document.querySelector('[data-testid="today"]')).not.toBeNull(), { timeout: 2000 })
+
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'T', ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true }))
+    await vi.waitFor(() => expect(document.querySelector('[data-testid="note-name"]')?.textContent).toContain('daily/'), { timeout: 2000 })
+    await vi.waitFor(() => {
+      const view = EditorView.findFromDOM(document.querySelector('.cm-content') as HTMLElement)!
+      expect(view.state.selection.main.head, 'ready to type at the end').toBe(view.state.doc.length)
+      expect(view.hasFocus).toBe(true)
+    }, { timeout: 2000 })
+    expect(commands).toContain('open_today')
+    expect(errors).toEqual([])
+  })
+
   it('keeps a list going when you press Enter', () => {
     // A claim about what `Editor.svelte` installs, not about a rendered newline: jsdom gives CodeMirror no layout to
     // measure, so the keystroke itself cannot be driven here.
