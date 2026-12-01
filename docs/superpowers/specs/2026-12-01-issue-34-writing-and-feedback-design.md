@@ -89,9 +89,12 @@ puts the list back as retrieval ranked it, so the reorder can be compared direct
 Each step is its own branch and release. Renumbering lists is last within step 2, because it is the only helper that
 edits lines the person did not touch.
 
-## Questions for the reader of this design
+## Answers (the issue's owner, on review)
 
-- Should **+ note** skip the name dialog (proposal 3), or should the dialog stay with a suggested name filled in?
-- Is `[[` the trigger you would type, or only `](`? `[[…]]` is Obsidian's syntax. Jott would still write a standard
-  markdown link, so the file stays portable.
-- A screenshot of the white stripe, with the window size and Windows display scaling.
+- **+ note keeps its name dialog**, with a suggested name already filled in and selected, so Enter accepts it and
+  typing replaces it. The rename-on-first-save idea in proposal 3 is dropped.
+- **Link completion starts on `[[`**, and on the other places a link is being typed: `](` after link text, and
+  `[` followed by a letter is *not* a trigger (it would open on every checkbox and footnote). Either way Jott writes
+  a standard markdown link.
+- **Everything in this design ships together**: no release until all five proposals are done. The white stripe
+  waits for a screenshot.
