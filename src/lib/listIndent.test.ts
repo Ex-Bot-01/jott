@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { listIndentEdits, type LineEdit } from './listIndent'
+import { listIndentEdits, listIndentLines, renumberRun, type LineEdit } from './listIndent'
 
 /** Apply edits to a document and return its text, so each case reads as before → after. */
 function apply(doc: string, line: number, direction: 1 | -1, to = line): string | null {
@@ -62,5 +62,27 @@ describe('Shift+Tab on a list item', () => {
 
   it('takes the key but changes nothing on a top-level item', () => {
     expect(apply('- a\n- b', 2, -1)).toBe('- a\n- b')
+  })
+})
+
+describe('renumbering a numbered list around a move', () => {
+  const run = (doc: string, line: number, direction: 1 | -1) => {
+    const lines = doc.split('\n')
+    const out = listIndentLines(lines, line, line, direction)
+    if (out === null) return null
+    for (const [n, text] of out) lines[n - 1] = text
+    return lines.join('\n')
+  }
+  it('a nested item starts its own list at 1, and the list it left closes the gap', () => {
+    expect(run('1. a\n2. b\n3. c', 2, 1)).toBe('1. a\n   1. b\n2. c')
+  })
+  it('an item moved out continues the outer list, and the inner one closes up', () => {
+    expect(run('1. a\n   1. x\n   2. y\n2. b', 3, -1)).toBe('1. a\n   1. x\n2. y\n3. b')
+  })
+  it('keeps the first number and the delimiter as written', () => {
+    expect(renumberRun(['4) a', '9) b', '   - sub', '5) c'], 1)).toEqual(new Map([[2, '5) b'], [4, '6) c']]))
+  })
+  it('leaves bullets alone', () => {
+    expect(run('- a\n- b\n- c', 2, 1)).toBe('- a\n  - b\n- c')
   })
 })

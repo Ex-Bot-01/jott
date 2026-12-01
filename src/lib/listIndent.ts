@@ -105,3 +105,78 @@ export function listIndentEdits(lines: string[], from: number, to: number, direc
     .map((n) => shifted(n, lines[n - 1], delta))
     .filter((edit): edit is LineEdit => edit !== null)
 }
+
+const NUMBERED = /^([ \t]*)(\d{1,9})([.)])/
+
+/** The numbered list `line` (1-based) belongs to, written with consecutive numbers from its first item's number.
+ *  Returns the lines whose text changes, as full replacements. A line that is not a numbered item gives none. */
+export function renumberRun(lines: string[], line: number, restartIfFirst = false): Map<number, string> {
+  const out = new Map<number, string>()
+  const at = lines[line - 1]
+  const m = at === undefined ? null : NUMBERED.exec(at)
+  if (!m) return out
+  const level = indentOf(at)
+  // Is `n` an item of this run, a line inside one of its items, or the end of the run?
+  const kind = (n: number): 'item' | 'inside' | 'end' => {
+    const text = lines[n - 1]
+    if (text === undefined) return 'end'
+    if (isBlank(text) || indentOf(text) > level) return 'inside'
+    return indentOf(text) === level && NUMBERED.test(text) ? 'item' : 'end'
+  }
+  let first = line
+  for (let n = line - 1; n >= 1; n--) {
+    const k = kind(n)
+    if (k === 'end') break
+    if (k === 'item') first = n
+  }
+  // A list the move just created starts at 1; an existing one keeps the number its author gave its first item.
+  let next = restartIfFirst && first === line ? 1 : Number(NUMBERED.exec(lines[first - 1])![2])
+  for (let n = first; n <= lines.length; n++) {
+    const k = kind(n)
+    if (k === 'end') break
+    if (k === 'inside') continue
+    const text = lines[n - 1]
+    const own = NUMBERED.exec(text)!
+    const want = `${own[1]}${next}${own[3]}`
+    if (!text.startsWith(want) || own[2] !== String(next)) out.set(n, want + text.slice(own[0].length))
+    next += 1
+  }
+  return out
+}
+
+/**
+ * Tab / Shift+Tab as whole-line replacements: the move from `listIndentEdits`, then the numbered lists on both sides
+ * of it renumbered — the one the item joined, which it now continues, and the one it left, which closes the gap.
+ * `null` and `[]` mean what they mean for `listIndentEdits`.
+ */
+export function listIndentLines(lines: string[], from: number, to: number, direction: 1 | -1): Map<number, string> | null {
+  const edits = listIndentEdits(lines, from, to, direction)
+  if (edits === null) return null
+  const out = new Map<number, string>()
+  if (edits.length === 0) return out
+  const oldLevel = indentOf(lines[from - 1])
+  const next = [...lines]
+  for (const edit of edits) next[edit.line - 1] = edit.insert + lines[edit.line - 1].slice(edit.remove)
+  // The run the item left: the nearest line at its old level, before it and after its block.
+  const lastMoved = edits[edits.length - 1].line
+  const neighbours: number[] = [from]
+  for (let n = from - 1; n >= 1; n--) {
+    if (isBlank(next[n - 1])) continue
+    if (indentOf(next[n - 1]) <= oldLevel) {
+      if (indentOf(next[n - 1]) === oldLevel) neighbours.push(n)
+      break
+    }
+  }
+  for (let n = lastMoved + 1; n <= next.length; n++) {
+    if (isBlank(next[n - 1])) continue
+    if (indentOf(next[n - 1]) <= oldLevel) {
+      if (indentOf(next[n - 1]) === oldLevel) neighbours.push(n)
+      break
+    }
+  }
+  for (const n of neighbours) for (const [k, v] of renumberRun(next, n, direction === 1 && n === from)) next[k - 1] = v
+  next.forEach((text, i) => {
+    if (text !== lines[i]) out.set(i + 1, text)
+  })
+  return out
+}

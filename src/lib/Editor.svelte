@@ -3,13 +3,14 @@
   // save-or-not decision taken by `saveState()` rather than by anything in this file (§11, §14).
 
   import { onDestroy, untrack } from 'svelte'
-  import { Decoration, EditorView, keymap, type ViewUpdate } from '@codemirror/view'
+  import { Decoration, EditorView, MatchDecorator, ViewPlugin, keymap, type DecorationSet, type ViewUpdate } from '@codemirror/view'
   import { Compartment, EditorState, RangeSet, StateField, type Extension } from '@codemirror/state'
   import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands'
-  import { listIndentEdits } from './listIndent'
+  import { listIndentLines } from './listIndent'
+  import { checkboxIn, toggledLine } from './taskToggle'
   import { autocompletion, type CompletionContext, type CompletionResult } from '@codemirror/autocomplete'
   import { linkContext, linkInsert, linkTargets } from './linkComplete'
-  import { markdown } from '@codemirror/lang-markdown'
+  import { markdown, pasteURLAsLink } from '@codemirror/lang-markdown'
   import { bracketMatching, syntaxHighlighting, defaultHighlightStyle } from '@codemirror/language'
   import { markdownStyle } from './markdownStyle'
   import { applyMark, type MarkKind } from './markdownEdit'
@@ -279,19 +280,78 @@
     const last = to > from && endLine.from === to ? endLine.number - 1 : endLine.number
     // `doc.toJSON()` is the lines without their breaks, whatever the file used (CodeMirror splits CRLF too).
     const lines = doc.toJSON()
-    const edits = listIndentEdits(lines, first, Math.max(first, last), direction)
-    if (edits === null) return false
-    if (edits.length > 0) {
+    // The move and any renumbering it causes arrive as whole-line replacements, applied as one transaction.
+    const replaced = listIndentLines(lines, first, Math.max(first, last), direction)
+    if (replaced === null) return false
+    if (replaced.size > 0) {
       v.dispatch({
-        changes: edits.map((edit) => {
-          const line = doc.line(edit.line)
-          return { from: line.from, to: line.from + edit.remove, insert: edit.insert }
+        changes: [...replaced].map(([n, text]) => {
+          const line = doc.line(n)
+          return { from: line.from, to: line.to, insert: text }
         }),
         userEvent: direction === 1 ? 'input.indent' : 'delete.dedent',
       })
     }
     return true
   }
+
+  function canEdit(v: EditorView): boolean {
+    return !v.state.readOnly && v.state.facet(EditorView.editable)
+  }
+
+  /** Ctrl+Enter: tick or untick every task the selection touches, as one undo step. `false` on lines with no task,
+   *  so the key keeps CodeMirror's own meaning there. */
+  function toggleTasks(v: EditorView): boolean {
+    if (!canEdit(v)) return false
+    const doc = v.state.doc
+    const seen = new Set<number>()
+    const changes: { from: number; to: number; insert: string }[] = []
+    for (const range of v.state.selection.ranges) {
+      for (let n = doc.lineAt(range.from).number; n <= doc.lineAt(range.to).number; n++) {
+        if (seen.has(n)) continue
+        seen.add(n)
+        const line = doc.line(n)
+        const next = toggledLine(line.text)
+        if (next !== null) changes.push({ from: line.from, to: line.to, insert: next })
+      }
+    }
+    if (changes.length === 0) return false
+    v.dispatch({ changes, userEvent: 'input.toggle' })
+    return true
+  }
+
+  /** A click on a task's `[ ]` ticks it; a click anywhere else on the line is an ordinary click. */
+  function clickBox(event: MouseEvent, v: EditorView): boolean {
+    if (event.button !== 0 || event.shiftKey || event.ctrlKey || event.metaKey || event.altKey || !canEdit(v)) return false
+    const pos = v.posAtCoords({ x: event.clientX, y: event.clientY }, false)
+    const line = v.state.doc.lineAt(pos)
+    const box = checkboxIn(line.text)
+    if (!box || pos < line.from + box.from || pos > line.from + box.to) return false
+    event.preventDefault()
+    v.dispatch({
+      changes: { from: line.from, to: line.to, insert: toggledLine(line.text)! },
+      userEvent: 'input.toggle',
+    })
+    return true
+  }
+
+  /** The boxes get a pointer, so a click on one looks like what it does. */
+  const boxMarks = new MatchDecorator({
+    regexp: /(?<=^[ \t]*(?:[-*+]|\d{1,9}[.)]) +)\[[ xX]\]/g,
+    decoration: Decoration.mark({ class: 'cm-jott-box' }),
+  })
+  const boxPlugin = ViewPlugin.fromClass(
+    class {
+      decorations: DecorationSet
+      constructor(v: EditorView) {
+        this.decorations = boxMarks.createDeco(v)
+      }
+      update(update: ViewUpdate) {
+        this.decorations = boxMarks.updateDeco(update, this.decorations)
+      }
+    },
+    { decorations: (plugin) => plugin.decorations },
+  )
 
   function extensions() {
     return [
@@ -314,6 +374,9 @@
       EditorView.lineWrapping,
       // Only the link source: no word completion, which would pop a list over every sentence.
       autocompletion({ override: [completeLink], activateOnTyping: true, icons: false }),
+      // A URL pasted over selected text becomes `[text](url)`; pasted anywhere else it is just the URL.
+      pasteURLAsLink,
+      boxPlugin,
       keymap.of([
         // Mod-s is CodeMirror's "jump to line" by default. Here it means save, and nothing else (§9).
         { key: 'Mod-s', mac: 'Mod-s', preventDefault: true, run: () => (void saveNow(), true) },
@@ -324,6 +387,8 @@
         { key: 'Mod-i', mac: 'Mod-i', run: () => runMark('italic') },
         { key: 'Mod-e', mac: 'Mod-e', run: () => runMark('code') },
         { key: 'Mod-k', mac: 'Mod-k', run: () => runMark('link') },
+        // Ahead of the defaults, where Mod-Enter inserts a blank line; on a line with no task it still does.
+        { key: 'Mod-Enter', run: toggleTasks },
         ...defaultKeymap,
         ...historyKeymap,
         // On a list item, Tab and Shift+Tab move the item with its sub-items (`listIndent.ts`); anywhere else they fall
@@ -334,7 +399,7 @@
         // defaults to true — and does it at `Prec.high`, so a copy of that list down here would sit below the one
         // that answers and read, to the next person, like the reason Enter continues a list.
       ]),
-      EditorView.domEventHandlers({ blur: () => (void saveNow(), true) }),
+      EditorView.domEventHandlers({ blur: () => (void saveNow(), true), mousedown: clickBox }),
       // Read untracked on purpose: this runs inside the effect that opens a note, and a keystroke in the
       // search box must not re-run that effect — it would rebuild the buffer under someone typing (§4).
       highlighter.of(highlightExtension(untrack(() => highlight), untrack(() => highlightPrefix))),
@@ -751,6 +816,10 @@
   .cm :global(.md-meta) {
     /* `#`, `**`, `` ` ``, `>`: present, faded. See `markdownStyle.ts` for why not hidden. */
     color: color-mix(in srgb, currentColor 42%, transparent);
+  }
+  .cm :global(.cm-jott-box) {
+    /* A task's box ticks on click (`clickBox`), so it looks clickable. */
+    cursor: pointer;
   }
   .cm :global(.cm-jott-match) {
     /* A tint of the ink rather than a fixed yellow, so it reads on both papers (see the palette tests). */

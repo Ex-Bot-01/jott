@@ -2313,7 +2313,7 @@ describe('the window mounts', () => {
 
     view.dispatch({ selection: { anchor: view.state.doc.line(5).from } })
     tab()
-    expect(view.state.doc.line(5).text, 'under a numbered item the item nests at its content column').toBe('   2. two')
+    expect(view.state.doc.line(5).text, 'under a numbered item it nests at the content column, as a new list from 1').toBe('   1. two')
 
     content.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', ctrlKey: true, bubbles: true }))
     expect(view.state.doc.toString(), 'one Ctrl+Z takes back one move').toBe(doc)
@@ -2340,6 +2340,31 @@ describe('the window mounts', () => {
     expect(view.state.doc.toString(), 'a standard link, bracketed because the name has a space').toBe(
       'See [kestrel notes](<birds/kestrel notes.md>)',
     )
+    expect(errors).toEqual([])
+  })
+
+  it('ticks tasks on Ctrl+Enter, marks their boxes, and renumbers a list Tab nests (issue #34)', async () => {
+    scenario.current = 'vault'
+    const { errors } = await start()
+    await openFromTree('inbox.md')
+    const content = document.querySelector('.cm-content') as HTMLElement
+    const view = EditorView.findFromDOM(content)!
+    const key = (init: KeyboardEventInit) =>
+      content.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...init }))
+
+    view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: '- [ ] one ^t-7f3a\n- [x] two\nprose' } })
+    view.dispatch({ selection: { anchor: 3, head: 12 + 8 } })
+    key({ key: 'Enter', ctrlKey: true })
+    expect(view.state.doc.toString(), 'every task the selection touches flips; the ID stays').toBe('- [x] one ^t-7f3a\n- [ ] two\nprose')
+    expect(content.querySelectorAll('.cm-jott-box').length, 'each box is marked as clickable').toBe(2)
+
+    view.dispatch({ selection: { anchor: view.state.doc.length } })
+    key({ key: 'Enter', ctrlKey: true })
+    expect(view.state.doc.toString(), 'on prose Ctrl+Enter keeps its ordinary meaning').toBe('- [x] one ^t-7f3a\n- [ ] two\nprose\n')
+
+    view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: '1. a\n2. b\n3. c' }, selection: { anchor: 6 } })
+    key({ key: 'Tab' })
+    expect(view.state.doc.toString()).toBe('1. a\n   1. b\n2. c')
     expect(errors).toEqual([])
   })
 
