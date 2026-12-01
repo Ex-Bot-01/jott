@@ -3929,6 +3929,17 @@ describe('the window mounts', () => {
     // The figures run with the rows: the model's own scores, highest first.
     const figures = [...document.querySelectorAll('[data-testid="hit-score"]')].map((el) => el.textContent?.trim())
     expect(figures).toEqual(['model 4.2', 'model -0.6'])
+
+    // Issue #34: the summary says what moved, and the search's own order is one click away — no second request.
+    expect(document.querySelector('[data-testid="rerank-line"]')?.textContent).toContain('bills.md moved from #2 to #1')
+    const asked = searchCalls.length
+    const toggle = () => document.querySelector('[data-testid="rerank-toggle"]') as HTMLButtonElement
+    toggle().click()
+    await vi.waitFor(() => expect([...document.querySelectorAll('.hit-path')].map((el) => el.textContent)).toEqual(['coffee.md', 'bills.md']))
+    expect(toggle().textContent?.trim()).toBe('show the reordered list')
+    toggle().click()
+    await vi.waitFor(() => expect([...document.querySelectorAll('.hit-path')].map((el) => el.textContent)).toEqual(['bills.md', 'coffee.md']))
+    expect(searchCalls.length, 'both lists were already here').toBe(asked)
     expect(errors).toEqual([])
   })
 

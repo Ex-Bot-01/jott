@@ -16,6 +16,8 @@ import {
   semanticEmptySentence,
   suggestPrefix,
   wideningSentence,
+  largestMove,
+  moveSentence,
 } from './searchState'
 
 describe('which answer is still current', () => {
@@ -324,5 +326,18 @@ describe('what the window says about the ranking step', () => {
     expect(rerankMove({ rerankRankBefore: 1, rerankRankAfter: 2 })).toBe('moved down from #1')
     expect(rerankMove({ rerankRankBefore: 2, rerankRankAfter: 2 })).toBeNull()
     expect(rerankMove({ rerankRankBefore: null, rerankRankAfter: null })).toBeNull()
+  })
+})
+
+describe('what the reorder changed, in one sentence (issue #34)', () => {
+  const hit = (path: string, before: number | null, after: number | null) => ({ path, rerankRankBefore: before, rerankRankAfter: after })
+  it('names the furthest move, an upward one winning a tie', () => {
+    const hits = [hit('a.md', 3, 1), hit('b.md', 1, 2), hit('c.md', 2, 3)]
+    expect(moveSentence(largestMove(hits))).toBe('a.md moved from #3 to #1')
+    expect(largestMove([hit('down.md', 1, 2), hit('up.md', 2, 1)])).toEqual({ path: 'up.md', before: 2, after: 1 })
+  })
+  it('says nothing when nothing moved', () => {
+    expect(largestMove([hit('a.md', 1, 1), hit('b.md', null, null)])).toBeNull()
+    expect(moveSentence(null)).toBeNull()
   })
 })

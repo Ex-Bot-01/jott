@@ -30,6 +30,8 @@
   import {
     emptySearchSentence,
     hitSuffix,
+    largestMove,
+    moveSentence,
     rerankMove,
     rerankSentence,
     resultsHeadline,
@@ -963,6 +965,9 @@
     // one wins, which reads as the search box ignoring what you typed last.
     if (!searchIsCurrent(seq, searchSeq)) return
     results = answer
+    retrievalResults = answer
+    rerankedResults = null
+    ownOrder = false
     searching = false
 
     // The second step. Retrieval's list is on screen already; the ranking model costs np seconds per search (it loads
@@ -979,7 +984,22 @@
     }
     if (!searchIsCurrent(seq, searchSeq)) return
     reranking = false
-    if (reranked) results = reranked
+    if (reranked) {
+      rerankedResults = reranked
+      // Someone who already asked for the search's own order keeps seeing it; the reorder waits behind the button.
+      if (!ownOrder) results = reranked
+    }
+  }
+
+  /** Both lists of the last search: retrieval's own, and the ranking model's reorder of it. Kept side by side so
+   *  "show the search's own order" (issue #34) is a swap on screen, not another request to np. */
+  let retrievalResults = $state<SearchResults | null>(null)
+  let rerankedResults = $state<SearchResults | null>(null)
+  let ownOrder = $state(false)
+
+  function toggleOwnOrder() {
+    ownOrder = !ownOrder
+    results = ownOrder ? retrievalResults : (rerankedResults ?? retrievalResults)
   }
 
   /** The "match word beginnings" toggle. Saving and re-running are both immediate: someone flipping it wants to see
@@ -1623,7 +1643,8 @@
     {#if results}
       {@const caveat = searchCaveat(results, results.hits.length)}
       {@const widened = wideningSentence(results)}
-      {@const ranked = rerankSentence(results.rerank ?? null, rerankOn, reranking)}
+      {@const ranked = rerankSentence((rerankedResults ?? results).rerank ?? null, rerankOn, reranking)}
+      {@const moved = rerankedResults ? moveSentence(largestMove(rerankedResults.hits)) : null}
       <ul class="results">
         {#if results.hits.length === 0}
           <!-- An empty list is two different facts and only one of them is about the words. np 0.4.0 answers
@@ -1708,7 +1729,13 @@
             {resultsHeadline(results.hits.length)}{searching ? ' · searching…' : ''}
             {#if widened}<span class="caveat">· {widened}</span>{/if}
             {#if caveat}<span class="caveat">· {caveat}</span>{/if}
-            {#if ranked}<span class="caveat" data-testid="rerank-line" title={ranked.title ?? undefined}>· {ranked.text}</span>{/if}
+            {#if ranked}<span class="caveat" data-testid="rerank-line" title={ranked.title ?? undefined}>· {ranked.text}{#if moved && !ownOrder}{` · ${moved}`}{/if}</span>{/if}
+            {#if moved && retrievalResults}
+              <!-- The reorder is only legible if the list it reordered can be seen. -->
+              <button type="button" class="order-toggle" data-testid="rerank-toggle" onclick={toggleOwnOrder}>
+                {ownOrder ? 'show the reordered list' : 'show the search’s own order'}
+              </button>
+            {/if}
           </li>
         {:else}
           {#if caveat}<li class="mode quiet">{caveat}</li>{/if}
@@ -2371,6 +2398,19 @@
   .results .mode {
     padding: 0.35rem 0.5rem;
     color: color-mix(in srgb, currentColor 60%, transparent);
+  }
+  /* Sits in the summary line, so it reads as part of it: not the full-width row button every other result is. */
+  .results .mode .order-toggle {
+    display: inline;
+    width: auto;
+    padding: 0;
+    margin-inline-start: 0.3rem;
+    border: 0;
+    background: none;
+    color: inherit;
+    font: inherit;
+    text-decoration: underline;
+    cursor: pointer;
   }
   .first-pass {
     display: flex;
