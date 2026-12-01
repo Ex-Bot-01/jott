@@ -46,6 +46,7 @@
   import { createBlocked } from './lib/createHere'
   import { formatsSentence, opensAsText, planNoteName, suggestNoteName } from './lib/noteName'
   import { localDay } from './lib/today'
+  import { rerankDownload } from './lib/rerankStatus'
   import type { ConsentOutcome } from './lib/ipc'
   import type { ModelFacts } from './lib/modelStatus'
   import { downloadSentence, initialWatch, readMarker, type WatchState } from './lib/downloadWatch'
@@ -331,6 +332,7 @@
   /** The ranking model's standing for the open folder: supported, on disk, downloading, failed — and how to get it by
    *  hand. `null` until asked. */
   let reranker = $state<ipc.RerankerStatus | null>(null)
+  const rerankDownloadShown = $derived(rerankDownload(reranker))
   let rerankerAskedFor: string | null = null
   let rerankerInstalling = $state(false)
   let searchTimer: ReturnType<typeof setTimeout> | undefined
@@ -506,6 +508,9 @@
     // top of the new folder's own (search has the same guard for the same reason, since 0.0.12), and because
     // `modelAskedFor` already names the new folder nothing would re-ask until an event happened to come along.
     if (listing?.vault !== vault) return
+    // A read that failed (a timeout behind a search on the reader, say) is "could not ask", not "nothing is
+    // downloading": keep the last reading, or a bar that was drawing correctly vanishes mid-download (issue #33).
+    if (answer === null) return
     modelStatus = answer
     const reading = readMarker(downloadWatch, answer?.downloading ?? null)
     downloadWatch = reading.state
@@ -517,11 +522,28 @@
   // Deliberately keyed on "is there a marker", not on the marker object: an object would re-create the timer on every
   // poll and turn a steady 1.5 s rhythm into a race with itself.
   $effect(() => {
-    const running = (modelStatus?.downloading ?? null) !== null
+    const running = (modelStatus?.downloading ?? null) !== null || watchingForDownload
     if (!running) return
-    const timer = setInterval(() => void pollModel(), 1500)
+    const timer = setInterval(() => {
+      if (watchingForDownload && Date.now() > watchUntil) watchingForDownload = false
+      void pollModel()
+    }, 1500)
     return () => clearInterval(timer)
   })
+
+  /** Polling on intent (issue #33): after anything that starts indexing, watch for a download for half a minute
+   *  whatever the first reading said. np writes its fetch marker a moment *after* the walk begins, and a bar that
+   *  only starts once a lucky reading caught that marker was the bar a tester had to click around to make appear. */
+  let watchingForDownload = $state(false)
+  let watchUntil = 0
+  const WATCH_MS = 30_000
+
+  /** Start a pass over the folder, and watch for the download it may begin. Every "index now" in the window goes here. */
+  async function indexNow() {
+    watchUntil = Date.now() + WATCH_MS
+    watchingForDownload = true
+    await call(ipc.ingestAll)
+  }
 
   /** Once per opened vault: is there still a download to talk about? Asked here rather than assumed from the
       tree, because "not embedded" has two causes with opposite answers — the bytes are on disk and embedding
@@ -631,7 +653,7 @@
 
   /** "Try again" after editing np's settings in another window: re-run the pass, then read the settings again. */
   async function retryEmbeddings() {
-    await call(ipc.ingestAll)
+    await indexNow()
     await readConsentHelp()
     await refresh()
   }
@@ -1379,7 +1401,7 @@
     // transfer — so the click produced np's `ok` and a screen that looked untouched. Walking the folder now is what
     // makes np begin fetching, which is what puts bytes on the bar. A decline starts nothing: there is nothing to fetch.
     if (granted && receipt) {
-      await call(ipc.ingestAll)
+      await indexNow()
       // The walk has begun; np's marker exists or is about to. One more read, because the strip shows on a *moving*
       // count and the first reading of a fresh marker is enough to start drawing it.
       modelAskedFor = null
@@ -1757,7 +1779,7 @@
           {awaitingIndex === 1 ? '1 note is' : `${awaitingIndex} notes are`} not indexed yet, so search will
           find nothing.
         </span>
-        <button type="button" onclick={() => void ipc.ingestAll()}>Index now</button>
+        <button type="button" onclick={() => void indexNow()}>Index now</button>
       </div>
     {:else if listing && awaitingEmbed > 0 && !consent && embeddingsOffer}
       <div class="first-pass" data-testid="embeddings-offer">
@@ -1854,6 +1876,18 @@
           <!-- np did not announce a size, so nothing pretends to know one: a bar at zero would be a measurement
                nobody took. A moving stripe says "bytes are arriving" and no more. -->
           <span class="stripe" role="progressbar" aria-label="downloading the model"></span>
+        {/if}
+      </div>
+    {/if}
+    {#if rerankDownloadShown}
+      <!-- The ranking model's download, on the main screen as the embedding model's is (issue #34): before this it was
+           a line inside Settings, so 606 MB arrived with nothing to say so where anybody was looking. -->
+      <div class="download" role="status" data-testid="rerank-download">
+        <span class="words">{rerankDownloadShown.line}</span>
+        {#if rerankDownloadShown.done !== null && rerankDownloadShown.total !== null}
+          <progress value={rerankDownloadShown.done} max={rerankDownloadShown.total}></progress>
+        {:else}
+          <span class="stripe" role="progressbar" aria-label="downloading the ranking model"></span>
         {/if}
       </div>
     {/if}
@@ -2038,7 +2072,7 @@
     mode={searchMode}
     model={modelFacts}
     onmodelclick={() => (showSettings = true)}
-    onembed={() => void ipc.ingestAll()}
+    onembed={() => void indexNow()}
     onconsent={(granted) => void answerConsent(granted)}
   />
 

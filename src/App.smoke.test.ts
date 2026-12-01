@@ -66,6 +66,10 @@ const statusExtras = vi.hoisted(() => ({
   current: { configUnreadable: false, modelsDirError: null as string | null },
 }))
 // What note-processor's `models.list` says about the model, per test: here / not here / never answered.
+/** `embeddings_status` refuses while this is on: the reader timing out behind a search (issue #33). */
+const statusFails = vi.hoisted(() => ({ on: false }))
+/** Fields laid over the ranking model's status, for the download-strip test. */
+const rerankerOver = vi.hoisted(() => ({ current: {} as Record<string, unknown> }))
 const modelStatus = vi.hoisted(() => ({
   current: {
     provider: null,
@@ -260,6 +264,7 @@ vi.mock('@tauri-apps/api/core', () => ({
         // Snapshot what np "knows" when the request arrives, not when it answers. Reading the switch inside the timer
         // made every slow-answer test harmless: the delayed reply carried the *new* folder's facts, so there was no
         // stale answer to drop and the guard under test could be deleted with the suite green.
+        if (statusFails.on) return Promise.reject({ kind: 'npGone', message: 'np did not answer within 30 s' })
         const payload = { ...modelStatus.current, ...statusExtras.current }
         const first = slowStatus.on && slowStatus.served === 0
         slowStatus.served += 1
@@ -576,6 +581,7 @@ vi.mock('@tauri-apps/api/core', () => ({
           topN: null,
           topNDefault: 5,
           configPath: null,
+          ...rerankerOver.current,
         })
       case 'open_today':
         return Promise.resolve({ rel: `daily/${String(args?.today)}.md`, created: false, carriedFrom: null, carried: 0, tagged: 0, untagged: 0 })
@@ -769,6 +775,8 @@ async function start(): Promise<{ errors: unknown[]; app: Component }> {
 describe('the window mounts', () => {
   beforeEach(() => {
     commands.length = 0
+    statusFails.on = false
+    rerankerOver.current = {}
     extraNodes.list = []
     todayStub.items = []
     todayStub.ticks = []
@@ -2383,6 +2391,42 @@ describe('the window mounts', () => {
     expect(commands).toContain('open_today')
     expect(errors).toEqual([])
   })
+
+  it('watches for a download after Index now, and keeps the bar through a status read that failed (issue #33)', async () => {
+    scenario.current = 'vault'
+    const { errors } = await start()
+    const indexNow = await vi.waitFor(() => {
+      const button = [...document.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Index now')
+      expect(button, 'the folder has notes waiting').not.toBeUndefined()
+      return button as HTMLButtonElement
+    }, { timeout: 2000 })
+    indexNow.click()
+    await vi.waitFor(() => expect(commands).toContain('ingest_all'), { timeout: 2000 })
+
+    // The first readings found no marker; np writes it a moment later. The window has to still be looking.
+    modelStatus.current = { ...modelStatus.current, downloading: { modelId: 'embeddinggemma-2', bytesDone: 1048576, bytesTotal: 309855456 } }
+    await vi.waitFor(() => expect(document.querySelector('[data-testid="download-banner"]')).not.toBeNull(), { timeout: 4000 })
+
+    // A read that fails is "could not ask", not "the download ended".
+    statusFails.on = true
+    const asked = commands.filter((c) => c === 'embeddings_status').length
+    await vi.waitFor(() => expect(commands.filter((c) => c === 'embeddings_status').length).toBeGreaterThan(asked + 1), { timeout: 5000 })
+    expect(document.querySelector('[data-testid="download-banner"]'), 'the bar survives a failed read').not.toBeNull()
+    expect(errors).toEqual([])
+  }, 15000)
+
+  it('shows the ranking model downloading on the main screen, not only in Settings (issue #34)', async () => {
+    scenario.current = 'vault'
+    rerankerOver.current = { present: false, busy: 'fetching', downloading: { modelId: 'bge-reranker-v2-m3', bytesDone: 104857600, bytesTotal: 635674432 } }
+    const { errors } = await start()
+    await vi.waitFor(
+      () => expect(document.querySelector('[data-testid="rerank-download"]')?.textContent).toContain('downloading the ranking model · 100 MB of 606 MB'),
+      { timeout: 2000 },
+    )
+    rerankerOver.current = {}
+    await vi.waitFor(() => expect(document.querySelector('[data-testid="rerank-download"]')).toBeNull(), { timeout: 4000 })
+    expect(errors).toEqual([])
+  }, 10000)
 
   it('keeps a list going when you press Enter', () => {
     // A claim about what `Editor.svelte` installs, not about a rendered newline: jsdom gives CodeMirror no layout to
