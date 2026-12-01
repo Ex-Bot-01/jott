@@ -111,6 +111,8 @@ const moveSays = vi.hoisted(() => ({ createFails: false, moveFails: false }))
 const picked = vi.hoisted(() => ({ current: null as string | null }))
 /** The listing each scene answers with, whichever command asks for it. Opening a folder and re-listing it must not be
  *  able to disagree about what is inside — and `list_vault` with no session open is a refusal, not an empty listing. */
+/** Notes a test adds to whatever its scene lists, for the cases that need more than one note to point at. */
+const extraNodes = vi.hoisted(() => ({ list: [] as { rel: string; kind: string; size: number; mtimeMs: number | null; state: string | null }[] }))
 const listingFor = vi.hoisted(() => (scene: string, path?: string) => {
   const base = {
     vault: path || 'C:\\notes',
@@ -121,7 +123,7 @@ const listingFor = vi.hoisted(() => (scene: string, path?: string) => {
     warnings: ['One folder could not be read.'],
   }
   type StubNode = { rel: string; kind: string; size: number; mtimeMs: number | null; state: string | null }
-  let nodes: StubNode[] = base.nodes
+  let nodes: StubNode[] = [...base.nodes, ...extraNodes.list]
   if (scene === 'folders') {
     // One folder with something in it, one that was just made and has nothing, and two files that are not notes. The
     // difference between the folders is the whole of item B: a brand-new one used to be bold text and nothing else.
@@ -767,6 +769,7 @@ async function start(): Promise<{ errors: unknown[]; app: Component }> {
 describe('the window mounts', () => {
   beforeEach(() => {
     commands.length = 0
+    extraNodes.list = []
     todayStub.items = []
     todayStub.ticks = []
     todayStub.refuse = false
@@ -2314,6 +2317,29 @@ describe('the window mounts', () => {
 
     content.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', ctrlKey: true, bubbles: true }))
     expect(view.state.doc.toString(), 'one Ctrl+Z takes back one move').toBe(doc)
+    expect(errors).toEqual([])
+  })
+
+  it('completes [[ into a markdown link to another note (issue #34)', async () => {
+    scenario.current = 'vault'
+    extraNodes.list = [
+      { rel: 'birds', kind: 'Folder', size: 0, mtimeMs: 1_700_000_000_000, state: null },
+      { rel: 'birds/kestrel notes.md', kind: 'Note', size: 9, mtimeMs: 1_700_000_000_000, state: 'Indexed' },
+    ]
+    const { errors } = await start()
+    await openFromTree('inbox.md')
+    const view = EditorView.findFromDOM(document.querySelector('.cm-content') as HTMLElement)!
+    const { startCompletion, currentCompletions, acceptCompletion } = await import('@codemirror/autocomplete')
+
+    view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: 'See [[kes' }, selection: { anchor: 9 } })
+    startCompletion(view)
+    await vi.waitFor(() => expect(currentCompletions(view.state).map((c) => c.label)).toEqual(['kestrel notes']), { timeout: 2000 })
+    // CodeMirror ignores an accept within its interaction delay (75 ms) of the list opening.
+    await new Promise((resolve) => setTimeout(resolve, 120))
+    expect(acceptCompletion(view)).toBe(true)
+    expect(view.state.doc.toString(), 'a standard link, bracketed because the name has a space').toBe(
+      'See [kestrel notes](<birds/kestrel notes.md>)',
+    )
     expect(errors).toEqual([])
   })
 

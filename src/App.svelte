@@ -1951,6 +1951,7 @@
       highlight={hitQuery}
       highlightPrefix={prefixOn}
       readonly={note?.readonly ?? false}
+      notes={listing?.nodes ?? []}
       openFolder={() => void pickFolder()}
       rel={selected}
       {note}

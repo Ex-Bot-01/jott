@@ -7,6 +7,8 @@
   import { Compartment, EditorState, RangeSet, StateField, type Extension } from '@codemirror/state'
   import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands'
   import { listIndentEdits } from './listIndent'
+  import { autocompletion, type CompletionContext, type CompletionResult } from '@codemirror/autocomplete'
+  import { linkContext, linkInsert, linkTargets } from './linkComplete'
   import { markdown } from '@codemirror/lang-markdown'
   import { bracketMatching, syntaxHighlighting, defaultHighlightStyle } from '@codemirror/language'
   import { markdownStyle } from './markdownStyle'
@@ -16,7 +18,7 @@
   import { matchRanges } from './highlight'
   import { saveState, wantsSave, type SavePhase } from './saveState'
   import { hashText } from './hashText'
-  import type { NoteContent, WriteResult } from './ipc'
+  import type { NodeEntry, NoteContent, WriteResult } from './ipc'
 
   /** Half a second of typing is the most a crash may take (§18.13), so the mirror does not wait for the save tick. */
   const MIRROR_AFTER_MS = 500
@@ -62,6 +64,7 @@
     onreload,
     onkeep,
     openFolder,
+    notes = [],
   }: {
     rel: string | null
     /** What the file said when this buffer was filled — and what a reload replaces the buffer with. */
@@ -99,7 +102,33 @@
      *  invent a second way into a vault, and a button that did nothing in a window with no folder would be worse
      *  than the sentence it replaces. */
     openFolder?: () => void
+    /** The folder's listing, for completing a link to another note. Read when the list opens, so a note created a
+     *  moment ago is already offered. */
+    notes?: NodeEntry[]
   } = $props()
+
+  /** `[[` or `](` opens a list of the folder's notes; choosing one writes a standard markdown link (`linkComplete.ts`). */
+  function completeLink(context: CompletionContext): CompletionResult | null {
+    const line = context.state.doc.lineAt(context.pos)
+    const typed = linkContext(line.text.slice(0, context.pos - line.from))
+    if (!typed) return null
+    const here = untrack(() => rel)
+    const targets = linkTargets(untrack(() => notes), here, typed.query)
+    // A name shared by two notes shows its folder; a unique one does not need it.
+    const seen = new Map<string, number>()
+    for (const target of targets) seen.set(target.name, (seen.get(target.name) ?? 0) + 1)
+    return {
+      from: line.from + typed.from,
+      // The query is matched here, by `linkTargets`; CodeMirror must not filter the list a second time on the label.
+      filter: false,
+      options: targets.map((target) => ({
+        label: target.name,
+        detail: (seen.get(target.name) ?? 0) > 1 || typed.query === '' ? target.folder || undefined : undefined,
+        type: 'text',
+        apply: linkInsert(typed.kind, here, target),
+      })),
+    }
+  }
 
   /** Search marks live in their own compartment: changing the query reconfigures the highlighting and nothing
    * else, so it cannot disturb the buffer, the caret or the undo history (§4's rule about Ctrl+S applies
@@ -283,6 +312,8 @@
       // classes sat in the stylesheet styling nothing while every test over them stayed green.
       syntaxHighlighting(markdownStyle),
       EditorView.lineWrapping,
+      // Only the link source: no word completion, which would pop a list over every sentence.
+      autocompletion({ override: [completeLink], activateOnTyping: true, icons: false }),
       keymap.of([
         // Mod-s is CodeMirror's "jump to line" by default. Here it means save, and nothing else (§9).
         { key: 'Mod-s', mac: 'Mod-s', preventDefault: true, run: () => (void saveNow(), true) },
