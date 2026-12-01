@@ -40,7 +40,7 @@
     wideningSentence,
   } from './lib/searchState'
   import { markTerms } from './lib/highlight'
-  import { figuresNote, rowFigures, rowLabel, scoreTitleFor } from './lib/scoreLabel'
+  import { figuresNote, rerankTitle, rowFigures, rowLabel, scoreTitleFor } from './lib/scoreLabel'
   import { consentSentence, modelReadySentence, statusFor, type Status } from './lib/statusLine'
   import { cardSentences } from './lib/consentHelp'
   import { createBlocked } from './lib/createHere'
@@ -1596,6 +1596,7 @@
                 score: hit.score,
                 cosine: hit.cosine,
                 matchedExactly: hit.matchedExactly,
+                rerankScore: hit.rerankScore,
               })}
               onclick={() => void openNote(hit.path, searchQuery.trim())}
             >
@@ -1612,7 +1613,7 @@
                 {#if figures.rank !== null}
                   <!-- The tooltip names *which* measurement this is, because np's `score` field holds three different
                        ones depending on which half of search ran — a fused rank, the cosine, or negated bm25. -->
-                  <span class="hit-score" data-testid="hit-score" title={`${scoreTitleFor(hit)}${figuresNote(hit)}`}>
+                  <span class="hit-score" data-testid="hit-score" title={rerankTitle(hit) ?? `${scoreTitleFor(hit)}${figuresNote(hit)}`}>
                     {figures.rank}
                   </span>
                 {/if}
@@ -1636,7 +1637,7 @@
               {#if rerankMove(hit) !== null}
                 <!-- The ranking model's reorder, made visible: without it a row jumping from fourth to first looks like
                      the search changing its mind. The raw score is np's number and goes in the tooltip, unconverted. -->
-                <span class="hit-kind" data-testid="hit-rerank" title={`ranking model score ${hit.rerankScore}`}>
+                <span class="hit-kind" data-testid="hit-rerank" title="Where the search itself had put this note, before the ranking model reordered the top results">
                   {rerankMove(hit)}
                 </span>
               {/if}

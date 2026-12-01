@@ -3785,6 +3785,9 @@ describe('the window mounts', () => {
     const paths = [...document.querySelectorAll('.hit-path')].map((el) => el.textContent)
     expect(paths, 'the reordered list replaces the first one').toEqual(['bills.md', 'coffee.md'])
     expect(document.querySelector('[data-testid="hit-rerank"]')?.textContent).toContain('moved up from #2')
+    // The figures run with the rows: the model's own scores, highest first.
+    const figures = [...document.querySelectorAll('[data-testid="hit-score"]')].map((el) => el.textContent?.trim())
+    expect(figures).toEqual(['model 4.2', 'model -0.6'])
     expect(errors).toEqual([])
   })
 

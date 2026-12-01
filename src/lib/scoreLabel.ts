@@ -95,10 +95,33 @@ export function scoreTitleFor(hit: { score: number; cosine: number | null }): st
  *  `rank` is null exactly when it would repeat the similarity figure. The visible face keeps one number either way;
  *  which number it is stays in the tooltip and the accessible name rather than being guessed at by the reader.
  */
-export function rowFigures(hit: { score: number; cosine: number | null }): { rank: string | null; meaning: string | null } {
+export function rowFigures(hit: { score: number; cosine: number | null; rerankScore?: number | null }): {
+  rank: string | null
+  meaning: string | null
+} {
   const meaning = meaningLabel(hit.cosine)
+  // A row the ranking model scored is in the order of *that* score, so that is the number it shows. Showing the
+  // search's own figure instead put 0.0159 above 0.0164 — a list that reads as sorted wrong, on exactly the rows the
+  // reorder was supposed to explain. The search's figure moves to the tooltip (`rerankTitle`).
+  if (isRanked(hit)) return { rank: `model ${formatScore(hit.rerankScore as number)}`, meaning }
   if (scoreMeaning(hit) === 'similarity') return { rank: null, meaning }
   return { rank: formatScore(hit.score), meaning }
+}
+
+function isRanked(hit: { rerankScore?: number | null }): boolean {
+  return typeof hit.rerankScore === 'number' && Number.isFinite(hit.rerankScore)
+}
+
+/** The tooltip of a figure the ranking model gave: what it is, and the search figure it stands in front of. Null for
+ *  a row the model did not score, whose figure keeps `scoreTitleFor`'s explanation. */
+export function rerankTitle(hit: { score: number; cosine: number | null; rerankScore?: number | null }): string | null {
+  if (!isRanked(hit)) return null
+  const own = scoreMeaning(hit) === 'similarity' ? meaningLabel(hit.cosine) : formatScore(hit.score)
+  return (
+    'The ranking model read this note beside your query and gave it this score; higher is closer. ' +
+    'It decides the order of the top results only, not which notes match. ' +
+    `The search's own figure for this row was ${own}.`
+  )
 }
 
 /** Three significant digits, because two would print every keyword hit as `0.02` and say nothing. */
@@ -131,6 +154,7 @@ export function rowLabel(row: {
   score: number
   cosine: number | null
   matchedExactly?: boolean | null
+  rerankScore?: number | null
 }): string {
   const parts = [row.path]
   const snippet = row.snippet === null ? '' : stripMarks(row.snippet).trim()
@@ -143,7 +167,8 @@ export function rowLabel(row: {
   // the explanation of which half answered exists only for somebody with a mouse. One wording, from one place.
   const half = hitHalfPhrase({ matchedExactly: row.matchedExactly ?? null, cosine: row.cosine })
   if (half !== null) parts.push(half)
-  parts.push(
+  if (isRanked(row)) parts.push('ranking model score, higher is closer')
+  else parts.push(
     scoreMeaning(row) === 'similarity'
       ? 'similarity, not a percentage'
       : scoreMeaning(row) === 'keyword'
