@@ -38,6 +38,10 @@ describe('the modified keys', () => {
     expect(shortcutFor(key({ metaKey: true, shiftKey: true, key: 'd' }))).toBe('diagnostics')
   })
 
+  it('opens today’s note on Ctrl+Shift+T', () => {
+    expect(shortcutFor(key({ ctrlKey: true, shiftKey: true, key: 'T' }))).toBe('today-note')
+  })
+
   it('takes Ctrl+T back to today', () => {
     expect(shortcutFor(key({ ctrlKey: true, key: 't' }))).toBe('today')
     expect(shortcutFor(key({ key: 't' }))).toBeNull()
@@ -51,7 +55,6 @@ describe('the modified keys', () => {
 
   it('leaves every other combination alone', () => {
     expect(shortcutFor(key({ ctrlKey: true, key: 'q' }))).toBeNull()
-    expect(shortcutFor(key({ ctrlKey: true, shiftKey: true, key: 't' }))).toBeNull()
     expect(shortcutFor(key({ ctrlKey: true, shiftKey: true, key: 's' }))).toBeNull()
     expect(shortcutFor(key({ key: 's' }))).toBeNull()
   })

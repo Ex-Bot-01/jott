@@ -30,6 +30,8 @@
   import {
     emptySearchSentence,
     hitSuffix,
+    largestMove,
+    moveSentence,
     rerankMove,
     rerankSentence,
     resultsHeadline,
@@ -40,11 +42,13 @@
     wideningSentence,
   } from './lib/searchState'
   import { markTerms } from './lib/highlight'
-  import { figuresNote, rowFigures, rowLabel, scoreTitleFor } from './lib/scoreLabel'
+  import { figuresNote, rerankTitle, rowFigures, rowLabel, scoreTitleFor } from './lib/scoreLabel'
   import { consentSentence, modelReadySentence, statusFor, type Status } from './lib/statusLine'
   import { cardSentences } from './lib/consentHelp'
   import { createBlocked } from './lib/createHere'
-  import { formatsSentence, opensAsText, planNoteName } from './lib/noteName'
+  import { formatsSentence, opensAsText, planNoteName, suggestNoteName } from './lib/noteName'
+  import { localDay } from './lib/today'
+  import { rerankDownload } from './lib/rerankStatus'
   import type { ConsentOutcome } from './lib/ipc'
   import type { ModelFacts } from './lib/modelStatus'
   import { downloadSentence, initialWatch, readMarker, type WatchState } from './lib/downloadWatch'
@@ -330,6 +334,7 @@
   /** The ranking model's standing for the open folder: supported, on disk, downloading, failed — and how to get it by
    *  hand. `null` until asked. */
   let reranker = $state<ipc.RerankerStatus | null>(null)
+  const rerankDownloadShown = $derived(rerankDownload(reranker))
   let rerankerAskedFor: string | null = null
   let rerankerInstalling = $state(false)
   let searchTimer: ReturnType<typeof setTimeout> | undefined
@@ -505,6 +510,9 @@
     // top of the new folder's own (search has the same guard for the same reason, since 0.0.12), and because
     // `modelAskedFor` already names the new folder nothing would re-ask until an event happened to come along.
     if (listing?.vault !== vault) return
+    // A read that failed (a timeout behind a search on the reader, say) is "could not ask", not "nothing is
+    // downloading": keep the last reading, or a bar that was drawing correctly vanishes mid-download (issue #33).
+    if (answer === null) return
     modelStatus = answer
     const reading = readMarker(downloadWatch, answer?.downloading ?? null)
     downloadWatch = reading.state
@@ -516,11 +524,28 @@
   // Deliberately keyed on "is there a marker", not on the marker object: an object would re-create the timer on every
   // poll and turn a steady 1.5 s rhythm into a race with itself.
   $effect(() => {
-    const running = (modelStatus?.downloading ?? null) !== null
+    const running = (modelStatus?.downloading ?? null) !== null || watchingForDownload
     if (!running) return
-    const timer = setInterval(() => void pollModel(), 1500)
+    const timer = setInterval(() => {
+      if (watchingForDownload && Date.now() > watchUntil) watchingForDownload = false
+      void pollModel()
+    }, 1500)
     return () => clearInterval(timer)
   })
+
+  /** Polling on intent (issue #33): after anything that starts indexing, watch for a download for half a minute
+   *  whatever the first reading said. np writes its fetch marker a moment *after* the walk begins, and a bar that
+   *  only starts once a lucky reading caught that marker was the bar a tester had to click around to make appear. */
+  let watchingForDownload = $state(false)
+  let watchUntil = 0
+  const WATCH_MS = 30_000
+
+  /** Start a pass over the folder, and watch for the download it may begin. Every "index now" in the window goes here. */
+  async function indexNow() {
+    watchUntil = Date.now() + WATCH_MS
+    watchingForDownload = true
+    await call(ipc.ingestAll)
+  }
 
   /** Once per opened vault: is there still a download to talk about? Asked here rather than assumed from the
       tree, because "not embedded" has two causes with opposite answers — the bytes are on disk and embedding
@@ -630,7 +655,7 @@
 
   /** "Try again" after editing np's settings in another window: re-run the pass, then read the settings again. */
   async function retryEmbeddings() {
-    await call(ipc.ingestAll)
+    await indexNow()
     await readConsentHelp()
     await refresh()
   }
@@ -781,6 +806,10 @@
         closeNote()
         return
       }
+      if (shortcut === 'today-note') {
+        await openTodayNote()
+        return
+      }
       if (shortcut === 'new-note') createInToolbar('new')
       else if (shortcut === 'new-folder') createInToolbar('folder')
       else runAction('rename')
@@ -808,7 +837,7 @@
     menu = null
     switch (action) {
       case 'new-note':
-        dialog = { kind: 'new', value: '', folder: targetFolder(row), blocked: createBlocked(listing !== null) }
+        dialog = { kind: 'new', value: suggestedName(targetFolder(row)), folder: targetFolder(row), blocked: createBlocked(listing !== null) }
         return
       case 'new-folder':
         dialog = { kind: 'folder', value: '', folder: targetFolder(row), blocked: createBlocked(listing !== null) }
@@ -936,6 +965,9 @@
     // one wins, which reads as the search box ignoring what you typed last.
     if (!searchIsCurrent(seq, searchSeq)) return
     results = answer
+    retrievalResults = answer
+    rerankedResults = null
+    ownOrder = false
     searching = false
 
     // The second step. Retrieval's list is on screen already; the ranking model costs np seconds per search (it loads
@@ -952,7 +984,22 @@
     }
     if (!searchIsCurrent(seq, searchSeq)) return
     reranking = false
-    if (reranked) results = reranked
+    if (reranked) {
+      rerankedResults = reranked
+      // Someone who already asked for the search's own order keeps seeing it; the reorder waits behind the button.
+      if (!ownOrder) results = reranked
+    }
+  }
+
+  /** Both lists of the last search: retrieval's own, and the ranking model's reorder of it. Kept side by side so
+   *  "show the search's own order" (issue #34) is a swap on screen, not another request to np. */
+  let retrievalResults = $state<SearchResults | null>(null)
+  let rerankedResults = $state<SearchResults | null>(null)
+  let ownOrder = $state(false)
+
+  function toggleOwnOrder() {
+    ownOrder = !ownOrder
+    results = ownOrder ? retrievalResults : (rerankedResults ?? retrievalResults)
   }
 
   /** The "match word beginnings" toggle. Saving and re-running are both immediate: someone flipping it wants to see
@@ -1254,7 +1301,37 @@
     // a menu left open would float over the dialog it just opened.
     menu = null
     dialogSaid = null
-    dialog = { kind, value: '', folder: destination.folder, blocked: createBlocked(listing !== null) }
+    dialog = {
+      kind,
+      value: kind === 'new' ? suggestedName(destination.folder) : '',
+      folder: destination.folder,
+      blocked: createBlocked(listing !== null),
+    }
+  }
+
+  let caretToEnd = $state<{ rel: string; token: number } | null>(null)
+
+  /** Ctrl+Shift+T: today's daily note (made now if it does not exist yet), with the caret at its end. */
+  async function openTodayNote() {
+    if (listing === null) return
+    const opened = await call(() => ipc.openToday(localDay()))
+    if (!opened) return
+    if (opened.created) scheduleRelist()
+    // Asked for before the note opens, so the editor finds the request waiting when its view is built.
+    caretToEnd = { rel: opened.rel, token: (caretToEnd?.token ?? 0) + 1 }
+    if (selected !== opened.rel) await openNote(opened.rel)
+  }
+
+  /** What `+ note` offers in `folder` before anyone types: Enter takes it, typing replaces it (`suggestNoteName`). */
+  function suggestedName(folder: string): string {
+    return suggestNoteName((listing?.nodes ?? []).map((node) => node.rel), folder, localDay())
+  }
+
+  /** The dialog's field takes the caret as it opens, with what is in it selected — so a suggested name is one Enter
+   *  away and anything typed replaces it, and nobody has to click into the box first. */
+  function focusField(node: HTMLInputElement) {
+    node.focus()
+    node.select()
   }
 
   async function createNote(typed: string, folder: string) {
@@ -1344,7 +1421,7 @@
     // transfer — so the click produced np's `ok` and a screen that looked untouched. Walking the folder now is what
     // makes np begin fetching, which is what puts bytes on the bar. A decline starts nothing: there is nothing to fetch.
     if (granted && receipt) {
-      await call(ipc.ingestAll)
+      await indexNow()
       // The walk has begun; np's marker exists or is about to. One more read, because the strip shows on a *moving*
       // count and the first reading of a fresh marker is enough to start drawing it.
       modelAskedFor = null
@@ -1566,7 +1643,8 @@
     {#if results}
       {@const caveat = searchCaveat(results, results.hits.length)}
       {@const widened = wideningSentence(results)}
-      {@const ranked = rerankSentence(results.rerank ?? null, rerankOn, reranking)}
+      {@const ranked = rerankSentence((rerankedResults ?? results).rerank ?? null, rerankOn, reranking)}
+      {@const moved = rerankedResults ? moveSentence(largestMove(rerankedResults.hits)) : null}
       <ul class="results">
         {#if results.hits.length === 0}
           <!-- An empty list is two different facts and only one of them is about the words. np 0.4.0 answers
@@ -1596,6 +1674,7 @@
                 score: hit.score,
                 cosine: hit.cosine,
                 matchedExactly: hit.matchedExactly,
+                rerankScore: hit.rerankScore,
               })}
               onclick={() => void openNote(hit.path, searchQuery.trim())}
             >
@@ -1612,7 +1691,7 @@
                 {#if figures.rank !== null}
                   <!-- The tooltip names *which* measurement this is, because np's `score` field holds three different
                        ones depending on which half of search ran — a fused rank, the cosine, or negated bm25. -->
-                  <span class="hit-score" data-testid="hit-score" title={`${scoreTitleFor(hit)}${figuresNote(hit)}`}>
+                  <span class="hit-score" data-testid="hit-score" title={rerankTitle(hit) ?? `${scoreTitleFor(hit)}${figuresNote(hit)}`}>
                     {figures.rank}
                   </span>
                 {/if}
@@ -1636,7 +1715,7 @@
               {#if rerankMove(hit) !== null}
                 <!-- The ranking model's reorder, made visible: without it a row jumping from fourth to first looks like
                      the search changing its mind. The raw score is np's number and goes in the tooltip, unconverted. -->
-                <span class="hit-kind" data-testid="hit-rerank" title={`ranking model score ${hit.rerankScore}`}>
+                <span class="hit-kind" data-testid="hit-rerank" title="Where the search itself had put this note, before the ranking model reordered the top results">
                   {rerankMove(hit)}
                 </span>
               {/if}
@@ -1650,7 +1729,13 @@
             {resultsHeadline(results.hits.length)}{searching ? ' · searching…' : ''}
             {#if widened}<span class="caveat">· {widened}</span>{/if}
             {#if caveat}<span class="caveat">· {caveat}</span>{/if}
-            {#if ranked}<span class="caveat" data-testid="rerank-line" title={ranked.title ?? undefined}>· {ranked.text}</span>{/if}
+            {#if ranked}<span class="caveat" data-testid="rerank-line" title={ranked.title ?? undefined}>· {ranked.text}{#if moved && !ownOrder}{` · ${moved}`}{/if}</span>{/if}
+            {#if moved && retrievalResults}
+              <!-- The reorder is only legible if the list it reordered can be seen. -->
+              <button type="button" class="order-toggle" data-testid="rerank-toggle" onclick={toggleOwnOrder}>
+                {ownOrder ? 'show the reordered list' : 'show the search’s own order'}
+              </button>
+            {/if}
           </li>
         {:else}
           {#if caveat}<li class="mode quiet">{caveat}</li>{/if}
@@ -1721,7 +1806,7 @@
           {awaitingIndex === 1 ? '1 note is' : `${awaitingIndex} notes are`} not indexed yet, so search will
           find nothing.
         </span>
-        <button type="button" onclick={() => void ipc.ingestAll()}>Index now</button>
+        <button type="button" onclick={() => void indexNow()}>Index now</button>
       </div>
     {:else if listing && awaitingEmbed > 0 && !consent && embeddingsOffer}
       <div class="first-pass" data-testid="embeddings-offer">
@@ -1821,6 +1906,18 @@
         {/if}
       </div>
     {/if}
+    {#if rerankDownloadShown}
+      <!-- The ranking model's download, on the main screen as the embedding model's is (issue #34): before this it was
+           a line inside Settings, so 606 MB arrived with nothing to say so where anybody was looking. -->
+      <div class="download" role="status" data-testid="rerank-download">
+        <span class="words">{rerankDownloadShown.line}</span>
+        {#if rerankDownloadShown.done !== null && rerankDownloadShown.total !== null}
+          <progress value={rerankDownloadShown.done} max={rerankDownloadShown.total}></progress>
+        {:else}
+          <span class="stripe" role="progressbar" aria-label="downloading the ranking model"></span>
+        {/if}
+      </div>
+    {/if}
     {#if historyHintShown}
       <!-- Said once, then only in Settings: versions are an offer, not a nag. -->
       <div class="ask" role="note" data-testid="history-hint">
@@ -1896,7 +1993,7 @@
                 ? `New folder${dialog.folder ? ` in ${dialog.folder}` : ':'}`
                 : 'Rename to:'}
           </label>
-          <input id="rel" bind:value={dialog.value} spellcheck="false" autocomplete="off" />
+          <input id="rel" bind:value={dialog.value} spellcheck="false" autocomplete="off" use:focusField />
         {/if}
         <span>
           <button type="submit">OK</button>
@@ -1950,6 +2047,8 @@
       highlight={hitQuery}
       highlightPrefix={prefixOn}
       readonly={note?.readonly ?? false}
+      notes={listing?.nodes ?? []}
+      {caretToEnd}
       openFolder={() => void pickFolder()}
       rel={selected}
       {note}
@@ -2000,7 +2099,7 @@
     mode={searchMode}
     model={modelFacts}
     onmodelclick={() => (showSettings = true)}
-    onembed={() => void ipc.ingestAll()}
+    onembed={() => void indexNow()}
     onconsent={(granted) => void answerConsent(granted)}
   />
 
@@ -2300,6 +2399,19 @@
     padding: 0.35rem 0.5rem;
     color: color-mix(in srgb, currentColor 60%, transparent);
   }
+  /* Sits in the summary line, so it reads as part of it: not the full-width row button every other result is. */
+  .results .mode .order-toggle {
+    display: inline;
+    width: auto;
+    padding: 0;
+    margin-inline-start: 0.3rem;
+    border: 0;
+    background: none;
+    color: inherit;
+    font: inherit;
+    text-decoration: underline;
+    cursor: pointer;
+  }
   .first-pass {
     display: flex;
     align-items: center;
@@ -2324,6 +2436,16 @@
   /* The one paragraph in the sidebar that explains rather than warns. It had no rule at all — a bare `<p>` against the
      window edge, in full-strength ink, at the same size as the file names above it, so the sentence that decides
      whether a folder of `.pdf`s is mysterious read as part of the list. */
+  /* The tree and the result list are the parts of the sidebar that may scroll; everything around them (the tools
+     above, the notices and the legend below) keeps its height. Without `min-height: 0` a flex item will not shrink
+     below its content, so in a short window the column grew past its grid row and its last lines were painted over
+     the status strip. `flex-grow` stays 0, so a window with room lays out exactly as before. */
+  .tree-host,
+  .results {
+    flex: 0 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+  }
   .formats {
     margin: 0.15rem 0 0.3rem;
     padding-inline: 0.7rem;

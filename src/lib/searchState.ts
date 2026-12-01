@@ -181,6 +181,30 @@ export function rerankSentence(
   }
 }
 
+/** The move worth naming in the summary (issue #34): the row the ranking model moved furthest, an upward move
+ *  winning a tie because what came to the top is what a reader asks about. Null when nothing moved. */
+export function largestMove(
+  hits: { path: string; rerankRankBefore: number | null; rerankRankAfter: number | null }[],
+): { path: string; before: number; after: number } | null {
+  let best: { path: string; before: number; after: number } | null = null
+  for (const hit of hits) {
+    const { rerankRankBefore: before, rerankRankAfter: after } = hit
+    if (before === null || after === null || before === after) continue
+    const distance = Math.abs(before - after)
+    const bestDistance = best === null ? -1 : Math.abs(best.before - best.after)
+    if (distance > bestDistance || (distance === bestDistance && after < before && best !== null && best.after > best.before)) {
+      best = { path: hit.path, before, after }
+    }
+  }
+  return best
+}
+
+/** The summary's account of the reorder: which note moved where, so "reordered" says *what* changed. */
+export function moveSentence(move: { path: string; before: number; after: number } | null): string | null {
+  if (move === null) return null
+  return `${move.path} moved from #${move.before} to #${move.after}`
+}
+
 /** A row the ranking model moved says where it came from — the reorder is otherwise invisible, and "why is this
  *  first?" has an answer. Rows it scored but left in place, and rows it never scored, say nothing. */
 export function rerankMove(hit: { rerankRankBefore: number | null; rerankRankAfter: number | null }): string | null {

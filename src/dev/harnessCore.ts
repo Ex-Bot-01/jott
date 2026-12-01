@@ -71,8 +71,13 @@ function search(query: string, prefix: boolean, mode: string, rerank = false): S
     }
   } else if (rerank && hits.length > 0) {
     const n = Math.min(5, hits.length)
-    const top = hits.slice(0, n).map((hit, index) => ({ ...hit, rerankRankBefore: index + 1, rerankScore: 1.5 - index }))
-    top.reverse().forEach((hit, index) => (hit.rerankRankAfter = index + 1))
+    const top = hits.slice(0, n).map((hit, index) => ({ ...hit, rerankRankBefore: index + 1 }))
+    // np returns the reordered rows highest model score first; the fake keeps that, or the window looks wrong for a
+    // reason the real backend never gives it.
+    top.reverse().forEach((hit, index) => {
+      hit.rerankRankAfter = index + 1
+      hit.rerankScore = 1.5 - index
+    })
     hits.splice(0, n, ...top)
     rerankInfo = { ran: true, reason: null, notice: null, candidates: n }
   }

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { formatsSentence, opensAsText, planNoteName } from './noteName'
+import { formatsSentence, opensAsText, planNoteName, suggestNoteName } from './noteName'
 
 const named = (name: string, folder = '') => planNoteName(name, folder)
 
@@ -163,5 +163,17 @@ describe('what the window does with what it made', () => {
   it('opens a dotted name it warned about, because that is what was asked for', () => {
     // `.keep` is text; the sentence above already says the tree will not show it.
     expect(opensAsText('.keep')).toBe(true)
+  })
+})
+
+describe('the name + note suggests (issue #34)', () => {
+  it('is Untitled, then the next free number, compared without case', () => {
+    expect(suggestNoteName([], '', '2026-12-01')).toBe('Untitled')
+    expect(suggestNoteName(['untitled.md', 'Untitled 2.md'], '', '2026-12-01')).toBe('Untitled 3')
+    expect(suggestNoteName(['Untitled.md'], 'ideas/', '2026-12-01')).toBe('Untitled')
+  })
+  it('is a further note of today in daily/', () => {
+    expect(suggestNoteName([], 'daily/', '2026-12-01')).toBe('2026-12-01-note')
+    expect(suggestNoteName(['daily/2026-12-01-note.md'], 'daily/', '2026-12-01')).toBe('2026-12-01-note-2')
   })
 })

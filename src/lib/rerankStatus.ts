@@ -13,6 +13,17 @@ function mb(bytes: number): string {
   return `${Math.round(bytes / MB)} MB`
 }
 
+/** The strip across the note pane while the ranking model downloads (issue #34): until now that was said only inside
+ *  Settings, so a 606 MB fetch ran with nothing on the main screen. `done`/`total` are np's numbers or null — a bar is
+ *  drawn only from figures somebody measured. Null when nothing is downloading. */
+export function rerankDownload(status: RerankerStatus | null): { line: string; done: number | null; total: number | null } | null {
+  if (status === null || (status.busy !== 'fetching' && status.downloading === null)) return null
+  const done = status.downloading?.bytesDone ?? null
+  const total = status.downloading?.bytesTotal ?? status.manual.bytes ?? null
+  const progress = done === null ? '' : total === null ? ` · ${mb(done)}` : ` · ${mb(done)} of ${mb(total)}`
+  return { line: `downloading the ranking model${progress}`, done, total }
+}
+
 /** One line about where the ranking model stands, and whether the by-hand steps should be on screen. */
 export function rerankerSummary(
   status: RerankerStatus | null,

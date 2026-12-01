@@ -1030,6 +1030,33 @@ Use a **test folder** for steps 1–5: opening a day writes into the notes it ca
 The log (`jott.jsonl`) gains `created` and `save` lines for the files a new day writes, with paths and byte counts
 only, never note text.
 
+## 2b-zl. Since 0.0.35: writing with less friction (issue #34)
+
+Design: [`docs/superpowers/specs/2026-12-01-issue-34-writing-and-feedback-design.md`](superpowers/specs/2026-12-01-issue-34-writing-and-feedback-design.md).
+
+1. **Links.** In a note, type `[[` and a few letters of another note's name. A list opens; Enter writes
+   `[Name](path.md)`. Try it from a note in a folder (the path starts with `../`), and with a note whose name has a
+   space (the path is written as `<…>`). Then type `[text](` and pick a note: only the path goes in.
+2. **Tab on lists.** Write `- a`, `- b`, then `  - b1` under `b`. With the cursor on `b`, Tab: `b` and `b1` move in
+   together. Shift+Tab brings both back, and Ctrl+Z undoes one press. Write `1. a`, `2. b`, `3. c` and Tab on `b`:
+   it becomes `   1. b` and `c` becomes `2. c`.
+3. **Ticking in a note.** On a `- [ ] task` line, Ctrl+Enter ticks it, and again unticks it. Click the `[ ]` with the
+   mouse: it ticks, and a click on the task's text only moves the cursor. On a line with no task, Ctrl+Enter behaves
+   as before.
+4. **Paste a URL** over a selected word: it becomes `[word](url)`.
+5. **+ note.** Press it: the box says `Untitled`, selected, with the cursor in it. Enter makes `Untitled.md`; press
+   + note again and it suggests `Untitled 2`. Inside `daily/` it suggests today's date with `-note`.
+6. **Ctrl+Shift+T** from anywhere, including the start page and another note: today's note opens, cursor at the end.
+7. **Search with reranking on.** Rows the model reordered show *model 1.2*-style scores that decrease down the list.
+   The line under the results names a move (*… moved from #3 to #1*); **show the search's own order** swaps the list,
+   and the button then says **show the reordered list**.
+8. **Downloads.** In a fresh folder with reranking on, the ranking model's download shows as a strip across the
+   note pane (not only in Settings). After *Allow the download* for embeddings, clicking quickly through the window
+   must still bring up the download bar within a few seconds (issue #33).
+9. **Short window.** Make the window short: the tree scrolls, and nothing is drawn over the status bar.
+10. **The white stripe:** if you still see it, take a screenshot and note the window size and display scaling
+    (Settings → System → Display → Scale).
+
 ## 4. The question only Windows can answer: write-lock contention
 
 np takes a lock on the workspace while it indexes, and on Windows that lock is a file others cannot open.

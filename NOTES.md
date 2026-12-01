@@ -146,3 +146,6 @@ measured there.
 18. Carry-over takes the open tasks of **every daily note of the last day written**, not only the main file.
 19. When an untagged task is carried, **its new ID is written onto the original line too**, so original and copy
     are one task. A line that no longer says what np reported is left alone, and its task is carried untagged.
+20. Issue #34: **+ note keeps its name dialog**, prefilled with a suggested name. Link completion opens on `[[` and
+    on `](`, and writes a standard markdown link. All of `docs/superpowers/specs/2026-12-01-issue-34-writing-and-feedback-design.md`
+    ships in one release; the white stripe waits for a screenshot.

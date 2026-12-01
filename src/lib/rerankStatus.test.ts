@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { RerankerStatus } from './ipc'
-import { manualSteps, rerankerSummary, topNAccepted, topNValue } from './rerankStatus'
+import { manualSteps, rerankDownload, rerankerSummary, topNAccepted, topNValue } from './rerankStatus'
 
 function status(over: Partial<RerankerStatus> = {}): RerankerStatus {
   return {
@@ -65,6 +65,17 @@ describe('what Settings says about the ranking model', () => {
 
   it('says an install is being checked while it runs', () => {
     expect(rerankerSummary(status(), true, true).line).toContain('checking it')
+  })
+})
+
+describe('the strip while the ranking model downloads (issue #34)', () => {
+  it('appears with np’s byte counts while it fetches, and not otherwise', () => {
+    const fetching = status({ busy: 'fetching', downloading: { modelId: 'bge-reranker-v2-m3', bytesDone: 209715200, bytesTotal: 635674432 } })
+    expect(rerankDownload(fetching)).toEqual({ line: 'downloading the ranking model · 200 MB of 606 MB', done: 209715200, total: 635674432 })
+    expect(rerankDownload(status({ busy: 'fetching' }))).toEqual({ line: 'downloading the ranking model', done: null, total: 635674432 })
+    expect(rerankDownload(status({ present: true }))).toBeNull()
+    expect(rerankDownload(status({ busy: 'installing' }))).toBeNull()
+    expect(rerankDownload(null)).toBeNull()
   })
 })
 

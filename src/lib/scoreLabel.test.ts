@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { SCORE_TITLE, figuresNote, formatScore, meaningLabel, rowLabel, rowFigures, scoreTitleFor } from './scoreLabel'
+import { SCORE_TITLE, figuresNote, formatScore, meaningLabel, rerankTitle, rowLabel, rowFigures, scoreTitleFor } from './scoreLabel'
 import { hitSuffix } from './searchState'
 
 describe('the note-processor score on a result row', () => {
@@ -134,6 +134,29 @@ describe('one measurement, printed once', () => {
     // The rule compares np's numbers, not their printed forms: `0.8274` and `0.8273` both read "0.83" but came from
     // different places, and hiding one would be hiding a measurement.
     expect(rowFigures({ score: 0.8274, cosine: 0.8273 }).rank).toBe('0.827')
+  })
+})
+
+describe('a row the ranking model reordered (issue #34)', () => {
+  it('shows the model score, so the numbers run in the order the rows do', () => {
+    const rows = [
+      { score: 0.0159, cosine: null, rerankScore: 4.2 },
+      { score: 0.0161, cosine: null, rerankScore: 1.05 },
+      { score: 0.0164, cosine: null, rerankScore: -0.6 },
+    ]
+    expect(rows.map((r) => rowFigures(r).rank)).toEqual(['model 4.2', 'model 1.05', 'model -0.6'])
+  })
+  it('keeps the search figure in the tooltip and leaves unscored rows alone', () => {
+    expect(rerankTitle({ score: 0.0159, cosine: null, rerankScore: 4.2 })).toContain('own figure for this row was 0.0159')
+    expect(rerankTitle({ score: 0.0159, cosine: null, rerankScore: null })).toBeNull()
+    expect(rowFigures({ score: 0.0159, cosine: null, rerankScore: null }).rank).toBe('0.0159')
+    expect(rowFigures({ score: 0.0159, cosine: null }).rank).toBe('0.0159')
+  })
+  it('says which kind of figure it is to a screen reader', () => {
+    const label = rowLabel({ path: 'a.md', snippet: 'x', score: 0.01, cosine: null, rerankScore: 4.2 })
+    expect(label).toContain('model 4.2')
+    expect(label).toContain('ranking model score')
+    expect(label).not.toContain('not a percentage')
   })
 })
 

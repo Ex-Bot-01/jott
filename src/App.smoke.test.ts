@@ -66,6 +66,10 @@ const statusExtras = vi.hoisted(() => ({
   current: { configUnreadable: false, modelsDirError: null as string | null },
 }))
 // What note-processor's `models.list` says about the model, per test: here / not here / never answered.
+/** `embeddings_status` refuses while this is on: the reader timing out behind a search (issue #33). */
+const statusFails = vi.hoisted(() => ({ on: false }))
+/** Fields laid over the ranking model's status, for the download-strip test. */
+const rerankerOver = vi.hoisted(() => ({ current: {} as Record<string, unknown> }))
 const modelStatus = vi.hoisted(() => ({
   current: {
     provider: null,
@@ -111,6 +115,8 @@ const moveSays = vi.hoisted(() => ({ createFails: false, moveFails: false }))
 const picked = vi.hoisted(() => ({ current: null as string | null }))
 /** The listing each scene answers with, whichever command asks for it. Opening a folder and re-listing it must not be
  *  able to disagree about what is inside — and `list_vault` with no session open is a refusal, not an empty listing. */
+/** Notes a test adds to whatever its scene lists, for the cases that need more than one note to point at. */
+const extraNodes = vi.hoisted(() => ({ list: [] as { rel: string; kind: string; size: number; mtimeMs: number | null; state: string | null }[] }))
 const listingFor = vi.hoisted(() => (scene: string, path?: string) => {
   const base = {
     vault: path || 'C:\\notes',
@@ -121,7 +127,7 @@ const listingFor = vi.hoisted(() => (scene: string, path?: string) => {
     warnings: ['One folder could not be read.'],
   }
   type StubNode = { rel: string; kind: string; size: number; mtimeMs: number | null; state: string | null }
-  let nodes: StubNode[] = base.nodes
+  let nodes: StubNode[] = [...base.nodes, ...extraNodes.list]
   if (scene === 'folders') {
     // One folder with something in it, one that was just made and has nothing, and two files that are not notes. The
     // difference between the folders is the whole of item B: a brand-new one used to be bold text and nothing else.
@@ -258,6 +264,7 @@ vi.mock('@tauri-apps/api/core', () => ({
         // Snapshot what np "knows" when the request arrives, not when it answers. Reading the switch inside the timer
         // made every slow-answer test harmless: the delayed reply carried the *new* folder's facts, so there was no
         // stale answer to drop and the guard under test could be deleted with the suite green.
+        if (statusFails.on) return Promise.reject({ kind: 'npGone', message: 'np did not answer within 30 s' })
         const payload = { ...modelStatus.current, ...statusExtras.current }
         const first = slowStatus.on && slowStatus.served === 0
         slowStatus.served += 1
@@ -574,6 +581,7 @@ vi.mock('@tauri-apps/api/core', () => ({
           topN: null,
           topNDefault: 5,
           configPath: null,
+          ...rerankerOver.current,
         })
       case 'open_today':
         return Promise.resolve({ rel: `daily/${String(args?.today)}.md`, created: false, carriedFrom: null, carried: 0, tagged: 0, untagged: 0 })
@@ -767,6 +775,9 @@ async function start(): Promise<{ errors: unknown[]; app: Component }> {
 describe('the window mounts', () => {
   beforeEach(() => {
     commands.length = 0
+    statusFails.on = false
+    rerankerOver.current = {}
+    extraNodes.list = []
     todayStub.items = []
     todayStub.ticks = []
     todayStub.refuse = false
@@ -2291,6 +2302,132 @@ describe('the window mounts', () => {
     expect(errors).toEqual([])
   })
 
+  it('moves a list item with its sub-items on Tab, in one undo step (issue #34)', async () => {
+    scenario.current = 'vault'
+    const { errors } = await start()
+    await openFromTree('inbox.md')
+
+    const content = document.querySelector('.cm-content') as HTMLElement
+    const view = EditorView.findFromDOM(content)!
+    const doc = '- a\n- b\n  - b1\n1. one\n2. two'
+    view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: doc }, selection: { anchor: 5 } })
+    const tab = (shiftKey = false) =>
+      content.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', shiftKey, bubbles: true, cancelable: true }))
+
+    tab()
+    expect(view.state.doc.toString()).toBe('- a\n  - b\n    - b1\n1. one\n2. two')
+    tab(true)
+    expect(view.state.doc.toString(), 'Shift+Tab brings item and sub-item back').toBe(doc)
+
+    view.dispatch({ selection: { anchor: view.state.doc.line(5).from } })
+    tab()
+    expect(view.state.doc.line(5).text, 'under a numbered item it nests at the content column, as a new list from 1').toBe('   1. two')
+
+    content.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', ctrlKey: true, bubbles: true }))
+    expect(view.state.doc.toString(), 'one Ctrl+Z takes back one move').toBe(doc)
+    expect(errors).toEqual([])
+  })
+
+  it('completes [[ into a markdown link to another note (issue #34)', async () => {
+    scenario.current = 'vault'
+    extraNodes.list = [
+      { rel: 'birds', kind: 'Folder', size: 0, mtimeMs: 1_700_000_000_000, state: null },
+      { rel: 'birds/kestrel notes.md', kind: 'Note', size: 9, mtimeMs: 1_700_000_000_000, state: 'Indexed' },
+    ]
+    const { errors } = await start()
+    await openFromTree('inbox.md')
+    const view = EditorView.findFromDOM(document.querySelector('.cm-content') as HTMLElement)!
+    const { startCompletion, currentCompletions, acceptCompletion } = await import('@codemirror/autocomplete')
+
+    view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: 'See [[kes' }, selection: { anchor: 9 } })
+    startCompletion(view)
+    await vi.waitFor(() => expect(currentCompletions(view.state).map((c) => c.label)).toEqual(['kestrel notes']), { timeout: 2000 })
+    // CodeMirror ignores an accept within its interaction delay (75 ms) of the list opening.
+    await new Promise((resolve) => setTimeout(resolve, 120))
+    expect(acceptCompletion(view)).toBe(true)
+    expect(view.state.doc.toString(), 'a standard link, bracketed because the name has a space').toBe(
+      'See [kestrel notes](<birds/kestrel notes.md>)',
+    )
+    expect(errors).toEqual([])
+  })
+
+  it('ticks tasks on Ctrl+Enter, marks their boxes, and renumbers a list Tab nests (issue #34)', async () => {
+    scenario.current = 'vault'
+    const { errors } = await start()
+    await openFromTree('inbox.md')
+    const content = document.querySelector('.cm-content') as HTMLElement
+    const view = EditorView.findFromDOM(content)!
+    const key = (init: KeyboardEventInit) =>
+      content.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...init }))
+
+    view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: '- [ ] one ^t-7f3a\n- [x] two\nprose' } })
+    view.dispatch({ selection: { anchor: 3, head: 12 + 8 } })
+    key({ key: 'Enter', ctrlKey: true })
+    expect(view.state.doc.toString(), 'every task the selection touches flips; the ID stays').toBe('- [x] one ^t-7f3a\n- [ ] two\nprose')
+    expect(content.querySelectorAll('.cm-jott-box').length, 'each box is marked as clickable').toBe(2)
+
+    view.dispatch({ selection: { anchor: view.state.doc.length } })
+    key({ key: 'Enter', ctrlKey: true })
+    expect(view.state.doc.toString(), 'on prose Ctrl+Enter keeps its ordinary meaning').toBe('- [x] one ^t-7f3a\n- [ ] two\nprose\n')
+
+    view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: '1. a\n2. b\n3. c' }, selection: { anchor: 6 } })
+    key({ key: 'Tab' })
+    expect(view.state.doc.toString()).toBe('1. a\n   1. b\n2. c')
+    expect(errors).toEqual([])
+  })
+
+  it('opens today’s note on Ctrl+Shift+T with the caret at its end (issue #34)', async () => {
+    scenario.current = 'vault'
+    const { errors } = await start()
+    await vi.waitFor(() => expect(document.querySelector('[data-testid="today"]')).not.toBeNull(), { timeout: 2000 })
+
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'T', ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true }))
+    await vi.waitFor(() => expect(document.querySelector('[data-testid="note-name"]')?.textContent).toContain('daily/'), { timeout: 2000 })
+    await vi.waitFor(() => {
+      const view = EditorView.findFromDOM(document.querySelector('.cm-content') as HTMLElement)!
+      expect(view.state.selection.main.head, 'ready to type at the end').toBe(view.state.doc.length)
+      expect(view.hasFocus).toBe(true)
+    }, { timeout: 2000 })
+    expect(commands).toContain('open_today')
+    expect(errors).toEqual([])
+  })
+
+  it('watches for a download after Index now, and keeps the bar through a status read that failed (issue #33)', async () => {
+    scenario.current = 'vault'
+    const { errors } = await start()
+    const indexNow = await vi.waitFor(() => {
+      const button = [...document.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Index now')
+      expect(button, 'the folder has notes waiting').not.toBeUndefined()
+      return button as HTMLButtonElement
+    }, { timeout: 2000 })
+    indexNow.click()
+    await vi.waitFor(() => expect(commands).toContain('ingest_all'), { timeout: 2000 })
+
+    // The first readings found no marker; np writes it a moment later. The window has to still be looking.
+    modelStatus.current = { ...modelStatus.current, downloading: { modelId: 'embeddinggemma-2', bytesDone: 1048576, bytesTotal: 309855456 } }
+    await vi.waitFor(() => expect(document.querySelector('[data-testid="download-banner"]')).not.toBeNull(), { timeout: 4000 })
+
+    // A read that fails is "could not ask", not "the download ended".
+    statusFails.on = true
+    const asked = commands.filter((c) => c === 'embeddings_status').length
+    await vi.waitFor(() => expect(commands.filter((c) => c === 'embeddings_status').length).toBeGreaterThan(asked + 1), { timeout: 5000 })
+    expect(document.querySelector('[data-testid="download-banner"]'), 'the bar survives a failed read').not.toBeNull()
+    expect(errors).toEqual([])
+  }, 15000)
+
+  it('shows the ranking model downloading on the main screen, not only in Settings (issue #34)', async () => {
+    scenario.current = 'vault'
+    rerankerOver.current = { present: false, busy: 'fetching', downloading: { modelId: 'bge-reranker-v2-m3', bytesDone: 104857600, bytesTotal: 635674432 } }
+    const { errors } = await start()
+    await vi.waitFor(
+      () => expect(document.querySelector('[data-testid="rerank-download"]')?.textContent).toContain('downloading the ranking model · 100 MB of 606 MB'),
+      { timeout: 2000 },
+    )
+    rerankerOver.current = {}
+    await vi.waitFor(() => expect(document.querySelector('[data-testid="rerank-download"]')).toBeNull(), { timeout: 4000 })
+    expect(errors).toEqual([])
+  }, 10000)
+
   it('keeps a list going when you press Enter', () => {
     // A claim about what `Editor.svelte` installs, not about a rendered newline: jsdom gives CodeMirror no layout to
     // measure, so the keystroke itself cannot be driven here.
@@ -3219,6 +3356,10 @@ describe('the window mounts', () => {
       return el!
     }, { timeout: 2000 })) as HTMLInputElement
     expect(document.querySelector('label[for="rel"]')?.textContent).toContain('notes/')
+    // Issue #34: a name is already there, the caret is in the box, and the name is selected so typing replaces it.
+    expect(field.value).toBe('Untitled')
+    expect(document.activeElement, 'nobody has to click into the box first').toBe(field)
+    expect([field.selectionStart, field.selectionEnd]).toEqual([0, 'Untitled'.length])
     field.value = 'standup'
     field.dispatchEvent(new Event('input', { bubbles: true }))
     ;(document.querySelector('.ask button[type="submit"]') as HTMLButtonElement).click()
@@ -3785,6 +3926,20 @@ describe('the window mounts', () => {
     const paths = [...document.querySelectorAll('.hit-path')].map((el) => el.textContent)
     expect(paths, 'the reordered list replaces the first one').toEqual(['bills.md', 'coffee.md'])
     expect(document.querySelector('[data-testid="hit-rerank"]')?.textContent).toContain('moved up from #2')
+    // The figures run with the rows: the model's own scores, highest first.
+    const figures = [...document.querySelectorAll('[data-testid="hit-score"]')].map((el) => el.textContent?.trim())
+    expect(figures).toEqual(['model 4.2', 'model -0.6'])
+
+    // Issue #34: the summary says what moved, and the search's own order is one click away — no second request.
+    expect(document.querySelector('[data-testid="rerank-line"]')?.textContent).toContain('bills.md moved from #2 to #1')
+    const asked = searchCalls.length
+    const toggle = () => document.querySelector('[data-testid="rerank-toggle"]') as HTMLButtonElement
+    toggle().click()
+    await vi.waitFor(() => expect([...document.querySelectorAll('.hit-path')].map((el) => el.textContent)).toEqual(['coffee.md', 'bills.md']))
+    expect(toggle().textContent?.trim()).toBe('show the reordered list')
+    toggle().click()
+    await vi.waitFor(() => expect([...document.querySelectorAll('.hit-path')].map((el) => el.textContent)).toEqual(['bills.md', 'coffee.md']))
+    expect(searchCalls.length, 'both lists were already here').toBe(asked)
     expect(errors).toEqual([])
   })
 
