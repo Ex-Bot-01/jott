@@ -73,6 +73,24 @@ export function opensAsText(rel: string): boolean {
   return !NOT_TEXT.includes(suffix)
 }
 
+/**
+ * The name `+ note` offers before anyone types (issue #34): accepted with Enter, replaced by typing. `folder` ends in
+ * `/` or is empty, as the dialog holds it. In `daily/` the suggestion is a further note of today (`2026-12-01-note`),
+ * dated the way the start page's notes are; anywhere else it is `Untitled`. A name already taken gets the next free
+ * number, compared without case because Windows does.
+ */
+export function suggestNoteName(existing: Iterable<string>, folder: string, today: string): string {
+  const taken = new Set([...existing].map((rel) => rel.toLowerCase()))
+  const daily = folder.replace(/\/$/, '') === 'daily'
+  const base = daily ? `${today}-note` : 'Untitled'
+  const free = (name: string) => !taken.has(`${folder}${name}.md`.toLowerCase())
+  if (free(base)) return base
+  for (let n = 2; ; n++) {
+    const name = daily ? `${base}-${n}` : `${base} ${n}`
+    if (free(name)) return name
+  }
+}
+
 export function planNoteName(typed: string, folder = ''): Named {
   const name = typed.trim()
   if (/(^|[\\/])\.\.([\\/]|$)/.test(name)) {

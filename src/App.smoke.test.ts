@@ -3296,6 +3296,10 @@ describe('the window mounts', () => {
       return el!
     }, { timeout: 2000 })) as HTMLInputElement
     expect(document.querySelector('label[for="rel"]')?.textContent).toContain('notes/')
+    // Issue #34: a name is already there, the caret is in the box, and the name is selected so typing replaces it.
+    expect(field.value).toBe('Untitled')
+    expect(document.activeElement, 'nobody has to click into the box first').toBe(field)
+    expect([field.selectionStart, field.selectionEnd]).toEqual([0, 'Untitled'.length])
     field.value = 'standup'
     field.dispatchEvent(new Event('input', { bubbles: true }))
     ;(document.querySelector('.ask button[type="submit"]') as HTMLButtonElement).click()

@@ -44,7 +44,8 @@
   import { consentSentence, modelReadySentence, statusFor, type Status } from './lib/statusLine'
   import { cardSentences } from './lib/consentHelp'
   import { createBlocked } from './lib/createHere'
-  import { formatsSentence, opensAsText, planNoteName } from './lib/noteName'
+  import { formatsSentence, opensAsText, planNoteName, suggestNoteName } from './lib/noteName'
+  import { localDay } from './lib/today'
   import type { ConsentOutcome } from './lib/ipc'
   import type { ModelFacts } from './lib/modelStatus'
   import { downloadSentence, initialWatch, readMarker, type WatchState } from './lib/downloadWatch'
@@ -808,7 +809,7 @@
     menu = null
     switch (action) {
       case 'new-note':
-        dialog = { kind: 'new', value: '', folder: targetFolder(row), blocked: createBlocked(listing !== null) }
+        dialog = { kind: 'new', value: suggestedName(targetFolder(row)), folder: targetFolder(row), blocked: createBlocked(listing !== null) }
         return
       case 'new-folder':
         dialog = { kind: 'folder', value: '', folder: targetFolder(row), blocked: createBlocked(listing !== null) }
@@ -1254,7 +1255,24 @@
     // a menu left open would float over the dialog it just opened.
     menu = null
     dialogSaid = null
-    dialog = { kind, value: '', folder: destination.folder, blocked: createBlocked(listing !== null) }
+    dialog = {
+      kind,
+      value: kind === 'new' ? suggestedName(destination.folder) : '',
+      folder: destination.folder,
+      blocked: createBlocked(listing !== null),
+    }
+  }
+
+  /** What `+ note` offers in `folder` before anyone types: Enter takes it, typing replaces it (`suggestNoteName`). */
+  function suggestedName(folder: string): string {
+    return suggestNoteName((listing?.nodes ?? []).map((node) => node.rel), folder, localDay())
+  }
+
+  /** The dialog's field takes the caret as it opens, with what is in it selected — so a suggested name is one Enter
+   *  away and anything typed replaces it, and nobody has to click into the box first. */
+  function focusField(node: HTMLInputElement) {
+    node.focus()
+    node.select()
   }
 
   async function createNote(typed: string, folder: string) {
@@ -1897,7 +1915,7 @@
                 ? `New folder${dialog.folder ? ` in ${dialog.folder}` : ':'}`
                 : 'Rename to:'}
           </label>
-          <input id="rel" bind:value={dialog.value} spellcheck="false" autocomplete="off" />
+          <input id="rel" bind:value={dialog.value} spellcheck="false" autocomplete="off" use:focusField />
         {/if}
         <span>
           <button type="submit">OK</button>
