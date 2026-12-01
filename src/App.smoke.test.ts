@@ -2291,6 +2291,32 @@ describe('the window mounts', () => {
     expect(errors).toEqual([])
   })
 
+  it('moves a list item with its sub-items on Tab, in one undo step (issue #34)', async () => {
+    scenario.current = 'vault'
+    const { errors } = await start()
+    await openFromTree('inbox.md')
+
+    const content = document.querySelector('.cm-content') as HTMLElement
+    const view = EditorView.findFromDOM(content)!
+    const doc = '- a\n- b\n  - b1\n1. one\n2. two'
+    view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: doc }, selection: { anchor: 5 } })
+    const tab = (shiftKey = false) =>
+      content.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', shiftKey, bubbles: true, cancelable: true }))
+
+    tab()
+    expect(view.state.doc.toString()).toBe('- a\n  - b\n    - b1\n1. one\n2. two')
+    tab(true)
+    expect(view.state.doc.toString(), 'Shift+Tab brings item and sub-item back').toBe(doc)
+
+    view.dispatch({ selection: { anchor: view.state.doc.line(5).from } })
+    tab()
+    expect(view.state.doc.line(5).text, 'under a numbered item the item nests at its content column').toBe('   2. two')
+
+    content.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', ctrlKey: true, bubbles: true }))
+    expect(view.state.doc.toString(), 'one Ctrl+Z takes back one move').toBe(doc)
+    expect(errors).toEqual([])
+  })
+
   it('keeps a list going when you press Enter', () => {
     // A claim about what `Editor.svelte` installs, not about a rendered newline: jsdom gives CodeMirror no layout to
     // measure, so the keystroke itself cannot be driven here.

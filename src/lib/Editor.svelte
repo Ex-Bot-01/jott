@@ -6,6 +6,7 @@
   import { Decoration, EditorView, keymap, type ViewUpdate } from '@codemirror/view'
   import { Compartment, EditorState, RangeSet, StateField, type Extension } from '@codemirror/state'
   import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands'
+  import { listIndentEdits } from './listIndent'
   import { markdown } from '@codemirror/lang-markdown'
   import { bracketMatching, syntaxHighlighting, defaultHighlightStyle } from '@codemirror/language'
   import { markdownStyle } from './markdownStyle'
@@ -237,6 +238,32 @@
   /** What scheme the desktop asked for, followed while this window is open. */
   let scheme = $state<Scheme>(currentScheme())
 
+  /** One undo step for the whole move. `false` hands the key on: not a list item, a read-only file, or more than one
+   *  caret, where "the item" stops meaning one thing. */
+  function indentList(v: EditorView, direction: 1 | -1): boolean {
+    if (v.state.readOnly || !v.state.facet(EditorView.editable) || v.state.selection.ranges.length > 1) return false
+    const { from, to } = v.state.selection.main
+    const doc = v.state.doc
+    const first = doc.lineAt(from).number
+    // A selection that ends at the very start of a line has not chosen that line.
+    const endLine = doc.lineAt(to)
+    const last = to > from && endLine.from === to ? endLine.number - 1 : endLine.number
+    // `doc.toJSON()` is the lines without their breaks, whatever the file used (CodeMirror splits CRLF too).
+    const lines = doc.toJSON()
+    const edits = listIndentEdits(lines, first, Math.max(first, last), direction)
+    if (edits === null) return false
+    if (edits.length > 0) {
+      v.dispatch({
+        changes: edits.map((edit) => {
+          const line = doc.line(edit.line)
+          return { from: line.from, to: line.from + edit.remove, insert: edit.insert }
+        }),
+        userEvent: direction === 1 ? 'input.indent' : 'delete.dedent',
+      })
+    }
+    return true
+  }
+
   function extensions() {
     return [
       themer.of(jottTheme(untrack(() => scheme))),
@@ -268,6 +295,9 @@
         { key: 'Mod-k', mac: 'Mod-k', run: () => runMark('link') },
         ...defaultKeymap,
         ...historyKeymap,
+        // On a list item, Tab and Shift+Tab move the item with its sub-items (`listIndent.ts`); anywhere else they fall
+        // through to CodeMirror's ordinary indent below.
+        { key: 'Tab', run: (v) => indentList(v, 1), shift: (v) => indentList(v, -1) },
         indentWithTab,
         // No `markdownKeymap` here. `markdown()` above installs the language pack's own keys itself — `addKeymap`
         // defaults to true — and does it at `Prec.high`, so a copy of that list down here would sit below the one
