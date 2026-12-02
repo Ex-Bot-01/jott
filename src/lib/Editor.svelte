@@ -32,10 +32,10 @@
   const LABELS: Record<MarkKind, string> = {
     bold: 'B',
     italic: 'I',
-    code: '</>',
-    link: 'link',
+    code: 'Code',
+    link: 'Link',
     bullet: '•',
-    task: '☑',
+    task: '☐',
     heading: 'H',
   }
   const TITLES: Record<MarkKind, string> = {
@@ -229,6 +229,31 @@
    *  change — a bar that only notices typing goes stale on the first arrow key, and a stale button is worse than no
    *  button because it claims to be information. */
   let marks = $state<MarkKind[]>([])
+  /** The selection bubble: where it sits over the text, and whether there is a selection to format. It hides when the
+   *  editor loses focus and comes back with the next selection. */
+  let bubble = $state<{ top: number; left: number } | null>(null)
+  let section: HTMLElement | undefined = $state()
+
+  function placeBubble(state: EditorState) {
+    const range = state.selection.main
+    if (range.empty || untrack(() => readonly) || !view) {
+      bubble = null
+      return
+    }
+    let top = 8
+    let left = 0
+    try {
+      const at = view.coordsAtPos(range.from)
+      const box = section?.getBoundingClientRect()
+      if (at && box) {
+        top = Math.max(4, at.top - box.top - 44)
+        left = Math.max(8, at.left - box.left - 20)
+      }
+    } catch {
+      // No layout to measure (a test window): the bubble sits at the top of the pane.
+    }
+    bubble = { top, left }
+  }
 
   /** Apply one mark to the current selection. Returns whether it did anything, so a key binding can tell CodeMirror
    *  to stop looking for another handler. */
@@ -421,7 +446,14 @@
         // defaults to true — and does it at `Prec.high`, so a copy of that list down here would sit below the one
         // that answers and read, to the next person, like the reason Enter continues a list.
       ]),
-      EditorView.domEventHandlers({ blur: () => (void saveNow(), true), mousedown: clickBox }),
+      EditorView.domEventHandlers({
+        blur: () => {
+          bubble = null
+          void saveNow()
+          return true
+        },
+        mousedown: clickBox,
+      }),
       // Read untracked on purpose: this runs inside the effect that opens a note, and a keystroke in the
       // search box must not re-run that effect — it would rebuild the buffer under someone typing (§4).
       highlighter.of(highlightExtension(untrack(() => highlight), untrack(() => highlightPrefix))),
@@ -456,6 +488,7 @@
       parent: host,
     })
     marks = activeMarks(view.state)
+    bubble = null
     placeRequestedCaret()
   }
 
@@ -524,7 +557,10 @@
   }
 
   function onUpdate(update: ViewUpdate) {
-    if (update.docChanged || update.selectionSet) marks = activeMarks(update.state)
+    if (update.docChanged || update.selectionSet) {
+      marks = activeMarks(update.state)
+      placeBubble(update.state)
+    }
     // Anything that is not a change to the text (a cursor move, a scroll) must not start a save timer.
     if (!update.docChanged || !view) return
     const text = view.state.doc.toString()
@@ -594,7 +630,7 @@
   const mirroredLength = $derived(note?.mirrored ? note.mirrored.text.length : 0)
 </script>
 
-<section class="editor">
+<section class="editor" bind:this={section}>
   {#if readonly && rel}
     <p class="banner quiet" data-testid="read-only">
       This is note-processor’s own index. Read it if you like — Jott will not edit it, and np rewrites it on the next pass.
@@ -627,12 +663,20 @@
       </div>
     {/if}
 
-    {#if !readonly}
-      <!-- The controls live here, next to the text they change. They are absent for a read-only file: offering to
-           format what core refuses to write is the complaint `INDEX.md` already answered once. The note's own name
-           stays in the window's `note-bar`, above this pane, where it has lived since 0.0.16 beside its close button. -->
-      <div class="format-bar" data-testid="format-bar" role="group" aria-label="Formatting">
-        {#each KINDS as kind}
+    <div class="cm" bind:this={host}></div>
+    {#if bubble && !readonly}
+      <!-- Over the selection, only while there is one. `mousedown` is stopped so a press keeps the selection it acts on. -->
+      <div
+        class="format-bar"
+        data-testid="format-bar"
+        role="toolbar"
+        aria-label="Formatting"
+        tabindex="-1"
+        style:top="{bubble.top}px"
+        style:left="{bubble.left}px"
+        onmousedown={(event) => event.preventDefault()}
+      >
+        {#each KINDS as kind (kind)}
           <button
             type="button"
             data-mark={kind}
@@ -642,16 +686,12 @@
         {/each}
       </div>
     {/if}
-
-    <div class="cm" bind:this={host}></div>
-    <div class="phase" data-phase={phase}>
-      {#if phase === 'saving'}saving{:else if phase === 'conflict'}unsaved · file changed outside{:else if phase === 'dirty'}unsaved{:else if phase === 'saved'}saved{:else}up to date{/if}
-    </div>
   {/if}
 </section>
 
 <style>
   .editor {
+    position: relative;
     display: flex;
     flex-direction: column;
     min-height: 0;
@@ -680,46 +720,37 @@
     margin-block-start: 0.45rem;
   }
   .format-bar {
-    flex: 0 0 auto;
+    position: absolute;
+    z-index: 5;
     display: flex;
-    align-items: center;
-    gap: 0.15rem;
-    /* The same inline padding as `.cm-content` below, which centres a 74ch measure on a wide window. With a flat
-       0.75rem here the controls sat out in the gutter — roughly 120 px of empty space between `B` and the first
-       character at 1400 px — so the bar was floating above nothing. Both rules read one measure. */
-    padding-block: 0.25rem 0.3rem;
-    padding-inline: max(1.1rem, calc((100% - 74ch) / 2));
-    border-bottom: 1px solid color-mix(in srgb, currentColor 12%, transparent);
+    gap: 2px;
+    padding: 3px;
+    border-radius: 8px;
+    background: var(--ink);
+    color: var(--paper);
+    box-shadow: 0 6px 20px rgb(0 0 0 / 18%);
   }
   .format-bar button {
-    min-width: 1.65rem;
-    height: 1.45rem;
-    padding: 0 0.3rem;
-    font-size: 0.8125rem;
+    min-width: 1.75rem;
+    height: 1.6rem;
+    padding: 0 0.45rem;
+    font-size: 12.5px;
     line-height: 1;
-    border: 1px solid transparent;
-    border-radius: 4px;
+    border: 0;
+    border-radius: 5px;
     background: none;
     color: inherit;
-    cursor: default;
   }
-  .format-bar button:hover {
-    background: color-mix(in srgb, currentColor 8%, transparent);
+  .format-bar button:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--paper) 18%, transparent);
   }
-  /* A tint of the ink rather than a fixed grey, so "this is on" reads the same way on light and dark paper — with an
-     inner edge, because `app.css` gives every `:focus-visible` element a 2 px ink outline and a faint fill plus a thin
-     border is, at this size, the same drawing as that ring. Pressed has to be legible without moving the pointer. */
   .format-bar button[aria-pressed='true'] {
-    background: color-mix(in srgb, currentColor 20%, transparent);
-    border-color: color-mix(in srgb, currentColor 45%, transparent);
-    box-shadow: inset 0 1px 2px color-mix(in srgb, currentColor 35%, transparent);
+    background: color-mix(in srgb, var(--paper) 26%, transparent);
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--paper) 40%, transparent);
   }
-
-  /* Focus stays a ring outside the box, so "Tab will act here" and "this mark is on your text" are never the same
-     thing to look at. */
   .format-bar button:focus-visible {
-    outline: 2px solid var(--ink);
-    outline-offset: 2px;
+    outline: 2px solid var(--accent);
+    outline-offset: 1px;
   }
   .format-bar button[data-mark='bold'] {
     font-weight: 700;
@@ -751,10 +782,10 @@
      clicked. */
   .cm :global(.cm-content) {
     font-family: ui-sans-serif, system-ui, 'Segoe UI', Roboto, sans-serif;
-    font-size: 15px;
-    line-height: 1.62;
-    padding-block: 0.9rem;
-    padding-inline: max(1.1rem, calc((100% - 74ch) / 2));
+    font-size: 15.5px;
+    line-height: 1.7;
+    padding-block: 1.5rem 40vh;
+    padding-inline: max(1.5rem, calc((100% - 700px) / 2));
   }
   .cm :global(.md-code),
   .cm :global(.cm-comment) {
@@ -780,7 +811,8 @@
      deliberately, so a note whose every title is underlined reads as a page of things to click. Size and weight say
      "heading" on their own; the cancellation goes on all six levels because these rules are what a reader looks for. */
   .cm :global(.cm-content .md-h1) {
-    font-size: 1.5em;
+    font-size: 1.75em;
+    letter-spacing: -0.01em;
     font-weight: 700;
     line-height: 1.25;
     text-decoration: none;
@@ -878,22 +910,7 @@
     padding: 0.05rem 0.45rem;
     cursor: default;
   }
-  .phase {
-    padding: 0.15rem 0.75rem;
-    font-size: 0.75rem;
-    color: color-mix(in srgb, currentColor 55%, transparent);
-    border-top: 1px solid color-mix(in srgb, currentColor 12%, transparent);
-  }
-  .phase[data-phase='dirty'],
-  .phase[data-phase='conflict'] {
-    color: #b8863b;
-  }
   @media (prefers-color-scheme: dark) {
-    .phase[data-phase='dirty'],
-    .phase[data-phase='conflict'] {
-      color: #d9a441;
-    }
-
     /* The same amber, mixed into dark paper, goes mud-brown; the brighter one keeps the banner reading as "worth
        noticing" rather than as a stain. */
     .banner {

@@ -1,0 +1,169 @@
+<script lang="ts">
+  // The line above the note: where it lives, whether it is saved, and a menu of what can be done to it. With no note
+  // open it holds only the button that brings the sidebar back, when the sidebar is hidden.
+
+  import Icon from './Icon.svelte'
+  import { displayName, folderOf } from './palette'
+
+  let {
+    rel,
+    readonly,
+    saveWord,
+    savePhase,
+    versionsOn,
+    sidebarHidden,
+    onshowsidebar,
+    onversions,
+    onrename,
+    onmove,
+    ontrash,
+    onclose,
+    menuOpen = $bindable(false),
+  }: {
+    rel: string | null
+    readonly: boolean
+    saveWord: string
+    savePhase: string
+    versionsOn: boolean
+    sidebarHidden: boolean
+    onshowsidebar: () => void
+    onversions: () => void
+    onrename: () => void
+    onmove: () => void
+    ontrash: () => void
+    onclose: () => void
+    /** Held by the window too, so Escape closes this menu before anything behind it. */
+    menuOpen?: boolean
+  } = $props()
+
+  function choose(run: () => void) {
+    menuOpen = false
+    run()
+  }
+</script>
+
+<div class="top" data-testid="top-bar">
+  {#if sidebarHidden}
+    <button type="button" class="icon" data-testid="show-sidebar" title="Show the sidebar (Ctrl+\)" aria-label="Show the sidebar" onclick={onshowsidebar}>
+      <Icon name="sidebar" />
+    </button>
+  {/if}
+  {#if rel !== null}
+    <span class="note-name" data-testid="note-name" title={rel}>
+      {#if folderOf(rel)}<span class="folder">{folderOf(rel).split('/').join(' / ')}</span><span class="slash">/</span>{/if}<b>{readonly ? rel.slice(rel.lastIndexOf('/') + 1) : displayName(rel)}</b>
+    </span>
+    {#if readonly}
+      <span class="word">read-only</span>
+    {:else if saveWord}
+      <span class="word phase" data-phase={savePhase} data-testid="save-word">{saveWord}</span>
+    {/if}
+    <span class="grow"></span>
+    <button
+      type="button"
+      class="icon"
+      data-testid="note-menu"
+      title="Note actions"
+      aria-label="Note actions"
+      aria-haspopup="menu"
+      aria-expanded={menuOpen}
+      onclick={(event) => {
+        event.stopPropagation()
+        menuOpen = !menuOpen
+      }}
+    >
+      <Icon name="more" />
+    </button>
+    {#if menuOpen}
+      <div class="catch" role="presentation" onclick={() => (menuOpen = false)}></div>
+      <div class="menu card" role="menu">
+        {#if versionsOn && !readonly}
+          <button type="button" role="menuitem" class="flat" data-testid="editor-versions" onclick={() => choose(onversions)}>Earlier versions…</button>
+        {/if}
+        {#if !readonly}
+          <button type="button" role="menuitem" class="flat" data-testid="editor-rename" onclick={() => choose(onrename)}>Rename… <kbd>F2</kbd></button>
+          <button type="button" role="menuitem" class="flat" data-testid="editor-move" onclick={() => choose(onmove)}>Move to…</button>
+          <button type="button" role="menuitem" class="flat" data-testid="editor-trash" onclick={() => choose(ontrash)}>Move to trash <kbd>Del</kbd></button>
+          <div class="rule"></div>
+        {/if}
+        <button type="button" role="menuitem" class="flat" data-testid="editor-close" title="Close this note (Escape)" onclick={() => choose(onclose)}>Close <kbd>Ctrl W</kbd></button>
+      </div>
+    {/if}
+  {/if}
+</div>
+
+<style>
+  .top {
+    position: relative;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    height: 40px;
+    padding: 0 10px 0 14px;
+    flex: none;
+    min-width: 0;
+  }
+  .note-name {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--faint);
+  }
+  .note-name b {
+    color: var(--ink);
+    font-weight: 500;
+  }
+  .slash {
+    margin: 0 6px;
+  }
+  .word {
+    color: var(--faint);
+    font-size: 12px;
+    white-space: nowrap;
+  }
+  .phase[data-phase='dirty'],
+  .phase[data-phase='conflict'] {
+    color: #b8863b;
+  }
+  .grow {
+    flex: 1;
+  }
+  .catch {
+    position: fixed;
+    inset: 0;
+    z-index: 29;
+  }
+  .menu {
+    position: absolute;
+    top: 36px;
+    right: 10px;
+    min-width: 210px;
+    padding: 4px;
+    display: grid;
+    z-index: 30;
+  }
+  .menu button {
+    display: flex;
+    justify-content: space-between;
+    gap: 16px;
+    padding: 6px 10px;
+    border: 0;
+    border-radius: 6px;
+    background: none;
+    text-align: start;
+  }
+  .menu button:hover {
+    background: var(--hover);
+  }
+  .rule {
+    height: 1px;
+    background: var(--line);
+    margin: 4px 6px;
+  }
+  @media (prefers-color-scheme: dark) {
+    .phase[data-phase='dirty'],
+    .phase[data-phase='conflict'] {
+      color: #d9a441;
+    }
+  }
+</style>

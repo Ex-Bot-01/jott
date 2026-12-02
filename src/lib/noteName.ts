@@ -79,9 +79,10 @@ export function opensAsText(rel: string): boolean {
  * dated the way the start page's notes are; anywhere else it is `Untitled`. A name already taken gets the next free
  * number, compared without case because Windows does.
  */
-export function suggestNoteName(existing: Iterable<string>, folder: string, today: string): string {
+export function suggestNoteName(existing: Iterable<string>, folder: string, today: string, dailyNames = true): string {
   const taken = new Set([...existing].map((rel) => rel.toLowerCase()))
-  const daily = folder.replace(/\/$/, '') === 'daily'
+  // Dated names inside `daily/` belong to the daily loop; with it out of the window, every folder suggests `Untitled`.
+  const daily = dailyNames && folder.replace(/\/$/, '') === 'daily'
   const base = daily ? `${today}-note` : 'Untitled'
   const free = (name: string) => !taken.has(`${folder}${name}.md`.toLowerCase())
   if (free(base)) return base

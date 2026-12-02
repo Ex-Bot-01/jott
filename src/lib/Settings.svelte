@@ -13,6 +13,8 @@
   import type { HistoryStatus } from './ipc'
   import type { HistoryAction } from './history'
   import HistorySection from './HistorySection.svelte'
+  import About from './About.svelte'
+  import type { AboutInfo } from './ipc'
   import { openUrl } from '@tauri-apps/plugin-opener'
 
   let {
@@ -40,6 +42,10 @@
     historyBusy = false,
     historyError = null,
     onhistory = () => {},
+    about = null,
+    aboutLoading = false,
+    onDiagnostics,
+    section = null,
     onClose,
   }: {
     mode: SearchMode
@@ -69,8 +75,32 @@
     historyBusy?: boolean
     historyError?: string | null
     onhistory?: (action: HistoryAction) => void
+    about?: AboutInfo | null
+    aboutLoading?: boolean
+    onDiagnostics?: () => void
+    /** The section to show first, e.g. `about` when the panel was opened as About. */
+    section?: string | null
     onClose: () => void
   } = $props()
+
+  const SECTIONS = [
+    { id: 'search', label: 'Search' },
+    { id: 'ranking', label: 'Ranking model' },
+    { id: 'embeddings', label: 'Embeddings' },
+    { id: 'versions', label: 'Versions' },
+    { id: 'about', label: 'About' },
+  ]
+  let current = $state('search')
+  let body = $state<HTMLElement | undefined>()
+
+  function show(id: string) {
+    current = id
+    body?.querySelector(`[data-section="${id}"]`)?.scrollIntoView?.({ block: 'start' })
+  }
+
+  $effect(() => {
+    if (section) show(section)
+  })
 
   const MODES: SearchMode[] = ['keyword', 'hybrid', 'semantic']
   // The copy affordance moved here from the card. That card used to carry key names, a block of TOML to paste and a
@@ -131,7 +161,15 @@
     <button type="button" data-testid="close-settings" onclick={onClose}>Close</button>
   </header>
 
-  <fieldset>
+  <div class="layout">
+  <nav aria-label="Settings sections">
+    {#each SECTIONS as entry (entry.id)}
+      <button type="button" class="flat" class:on={current === entry.id} data-testid="settings-nav-{entry.id}" onclick={() => show(entry.id)}>{entry.label}</button>
+    {/each}
+  </nav>
+  <div class="body" bind:this={body}>
+
+  <fieldset data-section="search">
     <legend>How search matches</legend>
     {#each MODES as choice (choice)}
       <label class="mode">
@@ -156,7 +194,7 @@
     </label>
   </fieldset>
 
-  <fieldset data-testid="settings-rerank">
+  <fieldset data-testid="settings-rerank" data-section="ranking">
     <legend>Reranking</legend>
     <label class="prefix">
       <input type="checkbox" checked={rerank} data-testid="settings-rerank-toggle" onchange={() => onrerank(!rerank)} />
@@ -217,7 +255,7 @@
     </details>
   </fieldset>
 
-  <fieldset>
+  <fieldset data-section="embeddings">
     <legend>Embeddings</legend>
     {#if embeddingsLines.length > 0}
       <ul class="lines" data-testid="settings-embeddings">
@@ -265,14 +303,23 @@
     </div>
   </fieldset>
 
-  <HistorySection status={history} {vaultOpen} busy={historyBusy} error={historyError} {onhistory} />
+  <div data-section="versions">
+    <HistorySection status={history} {vaultOpen} busy={historyBusy} error={historyError} {onhistory} />
+  </div>
+
+  <fieldset data-section="about">
+    <legend>About</legend>
+    <About inline info={about} loading={aboutLoading} {onDiagnostics} />
+  </fieldset>
+  </div>
+  </div>
 </div>
 
 <style>
   .settings-scrim {
     position: fixed;
     inset: 0;
-    background: color-mix(in srgb, var(--ink) 28%, transparent);
+    background: color-mix(in srgb, #000 22%, transparent);
     z-index: 40;
   }
 
@@ -280,16 +327,60 @@
     position: fixed;
     inset: 8vh auto auto 50%;
     transform: translateX(-50%);
-    width: min(34rem, 92vw);
-    max-height: 80vh;
-    overflow: auto;
-    background: var(--paper);
+    width: min(46rem, 94vw);
+    height: min(40rem, 84vh);
+    display: flex;
+    flex-direction: column;
+    background: var(--surface);
     color: var(--ink);
-    border: 1px solid var(--line);
-    border-radius: 6px;
-    box-shadow: 0 8px 28px rgb(0 0 0 / 28%);
-    padding: 0.9rem 1rem 1.1rem;
+    border-radius: 12px;
+    box-shadow: var(--shadow);
     z-index: 41;
+    outline: none;
+  }
+
+  .settings header {
+    padding: 12px 14px 10px 18px;
+    border-bottom: 1px solid var(--line);
+  }
+
+  .layout {
+    flex: 1;
+    min-height: 0;
+    display: grid;
+    grid-template-columns: 11rem 1fr;
+  }
+
+  nav {
+    display: grid;
+    align-content: start;
+    gap: 2px;
+    padding: 10px 8px;
+    border-right: 1px solid var(--line);
+    background: var(--side);
+    border-bottom-left-radius: 12px;
+  }
+
+  nav button {
+    text-align: start;
+    padding: 6px 10px;
+    border: 0;
+    border-radius: 6px;
+    background: none;
+  }
+
+  nav button:hover {
+    background: var(--hover);
+  }
+
+  nav button.on {
+    background: var(--selected);
+    font-weight: 500;
+  }
+
+  .body {
+    overflow-y: auto;
+    padding: 4px 22px 24px;
   }
 
   .settings header {
@@ -304,16 +395,26 @@
     font-size: 1rem;
   }
 
-  fieldset {
-    border: 1px solid var(--line);
-    border-radius: 5px;
-    margin: 0.8rem 0 0;
-    padding: 0.6rem 0.7rem 0.8rem;
+  fieldset,
+  .body :global(fieldset) {
+    border: 0;
+    margin: 0;
+    padding: 18px 0 14px;
+    border-bottom: 1px solid var(--line);
+    min-width: 0;
   }
 
-  legend {
-    font-size: 0.82rem;
-    padding: 0 0.3rem;
+  legend,
+  .body :global(legend) {
+    float: left;
+    width: 100%;
+    padding: 0 0 8px;
+    font-size: 14px;
+    font-weight: 600;
+  }
+
+  legend + :global(*) {
+    clear: both;
   }
 
   .mode,

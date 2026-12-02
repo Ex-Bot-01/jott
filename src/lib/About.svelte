@@ -11,11 +11,13 @@
   // `onDiagnostics` is optional so the panel still renders if a caller has nowhere to send the press. In the app
   // it is always passed: someone reading an About panel because something went wrong is exactly the person who
   // has not been told that Ctrl+Shift+D exists.
-  let { info, loading = false, onDiagnostics, onClose }: {
+  let { info, loading = false, onDiagnostics, onClose, inline = false }: {
     info: AboutInfo | null
     loading?: boolean
     onDiagnostics?: () => void
-    onClose: () => void
+    onClose?: () => void
+    /** Drawn as a section of Settings rather than as its own panel. */
+    inline?: boolean
   } = $props()
 
   let clip = $state<HTMLTextAreaElement | null>(null)
@@ -49,19 +51,7 @@
 <!-- The handler is on the scrim, so it has to ask where the click actually landed: every click inside the panel
      bubbles here as well, and taking them all meant *Copy details*, a link, and Diagnostics each closed the panel
      before doing their job. Svelte 5 has no `|self` modifier, hence the explicit comparison. -->
-<div
-  class="scrim"
-  role="presentation"
-  onclick={(event) => {
-    if (event.target === event.currentTarget) onClose()
-  }}
->
-  <div class="panel" role="dialog" aria-label="About Jott" tabindex="-1">
-    <header>
-      <h2>Jott</h2>
-      <button type="button" class="close" onclick={onClose} title="Close (Esc)">✕</button>
-    </header>
-
+{#snippet details()}
     {#if loading && !info}
       <p class="quiet">Asking what is installed…</p>
     {:else if info}
@@ -112,8 +102,29 @@
     {:else}
       <p class="problem">Jott could not read its own details. The log file may say why.</p>
     {/if}
+{/snippet}
+
+{#if inline}
+  <section class="about-inline" aria-label="About Jott" data-testid="about">
+    {@render details()}
+  </section>
+{:else}
+<div
+  class="scrim"
+  role="presentation"
+  onclick={(event) => {
+    if (event.target === event.currentTarget) onClose?.()
+  }}
+>
+  <div class="panel" role="dialog" aria-label="About Jott" tabindex="-1">
+    <header>
+      <h2>Jott</h2>
+      <button type="button" class="close" onclick={() => onClose?.()} title="Close (Esc)">✕</button>
+    </header>
+    {@render details()}
   </div>
 </div>
+{/if}
 
 <style>
   .scrim {

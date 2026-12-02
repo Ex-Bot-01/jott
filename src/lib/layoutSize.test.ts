@@ -113,8 +113,8 @@ describe('the limits', () => {
 
 describe('the memory', () => {
   it('starts at the default shape when nobody has dragged anything', () => {
-    expect(loadLayout(null, 1200, 768)).toEqual({ sidePx: 364, drawerPx: 320 })
-    expect(loadLayout(store(), 1200, 768)).toEqual({ sidePx: 364, drawerPx: 320 })
+    expect(loadLayout(null, 1200, 768)).toEqual({ sidePx: 248, drawerPx: 320 })
+    expect(loadLayout(store(), 1200, 768)).toEqual({ sidePx: 248, drawerPx: 320 })
   })
 
   it('reads back both numbers as they were left', () => {
@@ -149,7 +149,7 @@ describe('the memory', () => {
   })
 
   it('treats a storage that throws as "never asked" in both directions', () => {
-    expect(loadLayout(hostile, 1200, 768)).toEqual({ sidePx: 364, drawerPx: 320 })
+    expect(loadLayout(hostile, 1200, 768)).toEqual({ sidePx: 248, drawerPx: 320 })
     expect(() => saveSide(hostile, 400)).not.toThrow()
     expect(() => saveDrawer(hostile, 400)).not.toThrow()
   })

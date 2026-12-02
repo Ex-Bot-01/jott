@@ -172,6 +172,9 @@ describe('the name + note suggests (issue #34)', () => {
     expect(suggestNoteName(['untitled.md', 'Untitled 2.md'], '', '2026-12-01')).toBe('Untitled 3')
     expect(suggestNoteName(['Untitled.md'], 'ideas/', '2026-12-01')).toBe('Untitled')
   })
+  it('is Untitled in daily/ too when dated names are off', () => {
+    expect(suggestNoteName([], 'daily/', '2026-12-01', false)).toBe('Untitled')
+  })
   it('is a further note of today in daily/', () => {
     expect(suggestNoteName([], 'daily/', '2026-12-01')).toBe('2026-12-01-note')
     expect(suggestNoteName(['daily/2026-12-01-note.md'], 'daily/', '2026-12-01')).toBe('2026-12-01-note-2')

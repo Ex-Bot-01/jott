@@ -165,7 +165,7 @@ describe('the catalogue row still looks like something you do not edit', () => {
 
 describe('dark mode is the media query, because nobody sets a `.dark` class', () => {
   const appSvelte = readFileSync(fileURLToPath(new URL('./App.svelte', import.meta.url)), 'utf8')
-  const statusLine = readFileSync(fileURLToPath(new URL('./lib/StatusLine.svelte', import.meta.url)), 'utf8')
+  const statusLine = readFileSync(fileURLToPath(new URL('./lib/StatusPopover.svelte', import.meta.url)), 'utf8')
   const editor = readFileSync(fileURLToPath(new URL('./lib/Editor.svelte', import.meta.url)), 'utf8')
   const darkMode = readFileSync(fileURLToPath(new URL('./lib/darkMode.ts', import.meta.url)), 'utf8')
 
@@ -214,8 +214,10 @@ describe('the marker colours and the states that produce them', () => {
   })
 
   it('shows the key with a word per colour, built from the same sentences as the tooltips', () => {
-    expect(treeSvelte).toContain('data-testid="marker-legend"')
-    expect(treeSvelte, 'the key must come from MARKER_LEGEND, not from prose typed into markup').toContain('{#each MARKER_LEGEND')
+    // The key lives in the status popover now, beside the counts it explains.
+    const popover = readFileSync(fileURLToPath(new URL('./lib/StatusPopover.svelte', import.meta.url)), 'utf8')
+    expect(popover).toContain('data-testid="marker-legend"')
+    expect(popover, 'the key must come from MARKER_LEGEND, not from prose typed into markup').toContain('{#each MARKER_LEGEND')
   })
 
   it('keeps a shape for every colour, because colour alone carries nothing', () => {
