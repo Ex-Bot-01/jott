@@ -1,0 +1,304 @@
+//! The tools the model may call, and how each one runs. Every tool reads and none writes: the model cannot create,
+//! change or move a note.
+
+use super::{ChatSettings, Hit, Notes, Remote};
+use crate::llm::ToolSpec;
+use serde::Deserialize;
+use serde_json::{json, Value};
+
+pub const SEARCH: &str = "search_notes";
+pub const READ: &str = "read_note";
+pub const LIST: &str = "list_folder";
+pub const RERANK: &str = "rerank_notes";
+
+/// The tools on offer for this turn. `rerank` on the search exists only when np can rerank here, and `rerank_notes`
+/// only when an external reranker is configured: a tool that cannot work is not offered.
+pub fn specs(settings: &ChatSettings, remote: &Remote) -> Vec<ToolSpec> {
+    let mut search_props = json!({
+        "query": { "type": "string", "description": "Words or a question to search for." },
+        "limit": { "type": "integer", "minimum": 1, "maximum": 20, "description": "How many notes to return." }
+    });
+    if settings.local_rerank {
+        search_props["rerank"] = json!({
+            "type": "boolean",
+            "description": "Reorder the hits with the local ranking model. Slower; better when the first hits look off."
+        });
+    }
+    let mut specs = vec![
+        ToolSpec {
+            name: SEARCH,
+            description: "Search the notes in the folder. Returns paths, a snippet of each, and a score.",
+            parameters: json!({ "type": "object", "properties": search_props, "required": ["query"] }),
+        },
+        ToolSpec {
+            name: READ,
+            description: "Read one note's text by its path, as returned by search_notes or list_folder.",
+            parameters: json!({
+                "type": "object",
+                "properties": { "path": { "type": "string" } },
+                "required": ["path"]
+            }),
+        },
+        ToolSpec {
+            name: LIST,
+            description: "List the notes and folders directly inside a folder. Omit path for the top of the folder.",
+            parameters: json!({ "type": "object", "properties": { "path": { "type": "string" } } }),
+        },
+    ];
+    if remote.rerank.is_some() {
+        specs.push(ToolSpec {
+            name: RERANK,
+            description: "Order notes you have already found by how well each answers a question, best first, \
+                          using a ranking model. Useful after several searches.",
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "query": { "type": "string" },
+                    "paths": { "type": "array", "items": { "type": "string" }, "minItems": 1 }
+                },
+                "required": ["query", "paths"]
+            }),
+        });
+    }
+    specs
+}
+
+/// What running one call produced: the text handed back to the model, a short account for the window, and the
+/// notes it touched.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Ran {
+    pub result: String,
+    /// "searched "buzzards" · 4 notes", for the folded account under the answer.
+    pub summary: String,
+    /// Notes the model read, which become links under the answer.
+    pub read: Vec<String>,
+}
+
+#[derive(Deserialize)]
+struct SearchArgs {
+    query: String,
+    limit: Option<u8>,
+    #[serde(default)]
+    rerank: bool,
+}
+
+#[derive(Deserialize)]
+struct PathArg {
+    path: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct RerankArgs {
+    query: String,
+    paths: Vec<String>,
+}
+
+/// Runs one call. A bad call (unknown tool, arguments that do not parse, a path outside the folder) is answered with
+/// an error the model can read and correct, not a failed turn.
+pub async fn run<N: Notes>(notes: &N, remote: &Remote, settings: &ChatSettings, name: &str, arguments: &str) -> Ran {
+    match name {
+        SEARCH => match serde_json::from_str::<SearchArgs>(arguments) {
+            Ok(args) => search(notes, settings, args).await,
+            Err(e) => refused(name, format!("the arguments did not parse: {e}")),
+        },
+        READ => match serde_json::from_str::<PathArg>(arguments) {
+            Ok(PathArg { path: Some(path) }) => read(notes, settings, &path),
+            Ok(_) => refused(name, "a path is required".to_string()),
+            Err(e) => refused(name, format!("the arguments did not parse: {e}")),
+        },
+        LIST => match serde_json::from_str::<PathArg>(arguments) {
+            Ok(PathArg { path }) => list(notes, path.as_deref().unwrap_or("")),
+            Err(e) => refused(name, format!("the arguments did not parse: {e}")),
+        },
+        RERANK if remote.rerank.is_some() => match serde_json::from_str::<RerankArgs>(arguments) {
+            Ok(args) => rerank(notes, remote, settings, args).await,
+            Err(e) => refused(name, format!("the arguments did not parse: {e}")),
+        },
+        other => refused(other, "there is no such tool".to_string()),
+    }
+}
+
+fn refused(name: &str, why: String) -> Ran {
+    Ran { result: json!({ "error": why }).to_string(), summary: format!("{name} failed: {why}"), read: Vec::new() }
+}
+
+async fn search<N: Notes>(notes: &N, settings: &ChatSettings, args: SearchArgs) -> Ran {
+    let limit = args.limit.unwrap_or(settings.notes_per_search).clamp(1, 20);
+    let rerank = args.rerank && settings.local_rerank;
+    match notes.search(&args.query, limit, rerank).await {
+        Ok(found) => {
+            let hits: Vec<Value> = found.hits.iter().map(hit_json).collect();
+            let mut result = json!({ "hits": hits });
+            if rerank {
+                result["reranked"] = json!(found.reranked);
+            }
+            let ranked = if found.reranked { " · reranked" } else { "" };
+            Ran {
+                result: result.to_string(),
+                summary: format!("searched \u{201c}{}\u{201d} · {} {}{ranked}", args.query, found.hits.len(), plural(found.hits.len())),
+                read: Vec::new(),
+            }
+        }
+        Err(why) => refused(SEARCH, why),
+    }
+}
+
+fn hit_json(hit: &Hit) -> Value {
+    json!({ "path": hit.path, "snippet": hit.snippet, "score": (hit.score * 1000.0).round() / 1000.0 })
+}
+
+fn read<N: Notes>(notes: &N, settings: &ChatSettings, path: &str) -> Ran {
+    match notes.read(path) {
+        Ok(text) => {
+            let (text, truncated) = cap(&text, settings.read_cap);
+            let mut result = json!({ "path": path, "text": text });
+            if truncated {
+                result["truncated"] = json!(true);
+            }
+            Ran { result: result.to_string(), summary: format!("read {path}"), read: vec![path.to_string()] }
+        }
+        Err(why) => refused(READ, why),
+    }
+}
+
+fn list<N: Notes>(notes: &N, folder: &str) -> Ran {
+    let folder = folder.trim_matches('/');
+    match notes.list() {
+        Ok(entries) => {
+            let prefix = if folder.is_empty() { String::new() } else { format!("{folder}/") };
+            let children: Vec<Value> = entries
+                .iter()
+                .filter(|(rel, _)| rel.starts_with(&prefix) && !rel[prefix.len()..].is_empty() && !rel[prefix.len()..].contains('/'))
+                .map(|(rel, folder)| json!({ "path": rel, "kind": if *folder { "folder" } else { "note" } }))
+                .collect();
+            if children.is_empty() && !folder.is_empty() && !entries.iter().any(|(rel, is_folder)| *is_folder && rel == folder) {
+                return refused(LIST, format!("there is no folder {folder}"));
+            }
+            let shown = if folder.is_empty() { "the top folder".to_string() } else { folder.to_string() };
+            Ran {
+                summary: format!("listed {shown} · {} {}", children.len(), if children.len() == 1 { "entry" } else { "entries" }),
+                result: json!({ "folder": folder, "entries": children }).to_string(),
+                read: Vec::new(),
+            }
+        }
+        Err(why) => refused(LIST, why),
+    }
+}
+
+async fn rerank<N: Notes>(notes: &N, remote: &Remote, settings: &ChatSettings, args: RerankArgs) -> Ran {
+    let Some((endpoint, token)) = &remote.rerank else { return refused(RERANK, "there is no such tool".into()) };
+    let mut paths: Vec<String> = Vec::new();
+    for path in args.paths {
+        if !paths.contains(&path) {
+            paths.push(path);
+        }
+    }
+    paths.truncate(settings.rerank_max_docs);
+    // A path that cannot be read is reported and left out, so one bad path does not sink the ranking.
+    let mut kept = Vec::new();
+    let mut documents = Vec::new();
+    let mut unreadable = Vec::new();
+    for path in paths {
+        match notes.read(&path) {
+            Ok(text) => {
+                documents.push(cap(&rerank_text(&path, &text), settings.rerank_doc_cap).0);
+                kept.push(path);
+            }
+            Err(_) => unreadable.push(path),
+        }
+    }
+    if kept.is_empty() {
+        return refused(RERANK, "none of those paths could be read".into());
+    }
+    match remote.client.rerank(endpoint, token.as_deref(), &args.query, &documents).await {
+        Ok(ranked) => {
+            let mut ordered: Vec<Value> = ranked
+                .iter()
+                .map(|r| json!({ "path": kept[r.index], "score": (r.score * 1000.0).round() / 1000.0 }))
+                .collect();
+            // A server that drops documents from its answer still leaves them in the list, last.
+            for (i, path) in kept.iter().enumerate() {
+                if !ranked.iter().any(|r| r.index == i) {
+                    ordered.push(json!({ "path": path, "score": null }));
+                }
+            }
+            let mut result = json!({ "ranked": ordered });
+            if !unreadable.is_empty() {
+                result["unreadable"] = json!(unreadable);
+            }
+            Ran {
+                result: result.to_string(),
+                summary: format!("ranked {} {} for \u{201c}{}\u{201d}", kept.len(), plural(kept.len()), args.query),
+                read: Vec::new(),
+            }
+        }
+        // The model can carry on without the ranking, so it gets the reason and the paths as they came.
+        Err(e) => Ran {
+            result: json!({ "error": format!("the ranking model could not be used: {e}"), "paths": kept }).to_string(),
+            summary: format!("ranking failed: {e}"),
+            read: Vec::new(),
+        },
+    }
+}
+
+/// What the reranker reads: the note's name, a newline, and its body without front matter, the way np's
+/// `search.rerank_text = "title-body"` does.
+fn rerank_text(path: &str, text: &str) -> String {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    let name = name.strip_suffix(".md").unwrap_or(name);
+    format!("{name}\n{}", strip_front_matter(text).trim_start())
+}
+
+fn strip_front_matter(text: &str) -> &str {
+    let Some(rest) = text.strip_prefix("---\n").or_else(|| text.strip_prefix("---\r\n")) else { return text };
+    for (offset, line) in line_offsets(rest) {
+        if line.trim_end() == "---" {
+            let end = offset + line.len();
+            return rest[end..].trim_start_matches(['\r', '\n']);
+        }
+    }
+    text
+}
+
+fn line_offsets(text: &str) -> impl Iterator<Item = (usize, &str)> {
+    let mut at = 0;
+    text.split_inclusive('\n').map(move |line| {
+        let here = at;
+        at += line.len();
+        (here, line.trim_end_matches(['\n', '\r']))
+    })
+}
+
+/// At most `limit` characters, cut at a character boundary, and whether anything was cut.
+pub(crate) fn cap(text: &str, limit: usize) -> (String, bool) {
+    match text.char_indices().nth(limit) {
+        Some((at, _)) => (text[..at].to_string(), true),
+        None => (text.to_string(), false),
+    }
+}
+
+fn plural(n: usize) -> &'static str {
+    if n == 1 {
+        "note"
+    } else {
+        "notes"
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn front_matter_is_left_out_of_what_the_reranker_reads() {
+        assert_eq!(rerank_text("field-log/2026-11-14.md", "---\ntags: [x]\n---\n\nWind from the east."), "2026-11-14\nWind from the east.");
+        assert_eq!(rerank_text("a.txt", "No front matter."), "a.txt\nNo front matter.");
+        assert_eq!(strip_front_matter("---\nnever closed"), "---\nnever closed");
+    }
+
+    #[test]
+    fn a_cap_counts_characters_not_bytes() {
+        assert_eq!(cap("größe", 3), ("grö".to_string(), true));
+        assert_eq!(cap("ab", 3), ("ab".to_string(), false));
+    }
+}

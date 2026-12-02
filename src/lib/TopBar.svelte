@@ -18,6 +18,8 @@
     onmove,
     ontrash,
     onclose,
+    chatOpen = false,
+    onchat = () => {},
     menuOpen = $bindable(false),
   }: {
     rel: string | null
@@ -32,6 +34,8 @@
     onmove: () => void
     ontrash: () => void
     onclose: () => void
+    chatOpen?: boolean
+    onchat?: () => void
     /** Held by the window too, so Escape closes this menu before anything behind it. */
     menuOpen?: boolean
   } = $props()
@@ -58,6 +62,7 @@
       <span class="word phase" data-phase={savePhase} data-testid="save-word">{saveWord}</span>
     {/if}
     <span class="grow"></span>
+    {@render chatButton()}
     <button
       type="button"
       class="icon"
@@ -88,8 +93,26 @@
         <button type="button" role="menuitem" class="flat" data-testid="editor-close" title="Close this note (Escape)" onclick={() => choose(onclose)}>Close <kbd>Ctrl W</kbd></button>
       </div>
     {/if}
+  {:else}
+    <span class="grow"></span>
+    {@render chatButton()}
   {/if}
 </div>
+
+{#snippet chatButton()}
+  <button
+    type="button"
+    class="icon"
+    class:on={chatOpen}
+    data-testid="toggle-chat"
+    title={chatOpen ? 'Close the chat (Ctrl+L)' : 'Ask your notes (Ctrl+L)'}
+    aria-label={chatOpen ? 'Close the chat' : 'Ask your notes'}
+    aria-pressed={chatOpen}
+    onclick={onchat}
+  >
+    <Icon name="chat" />
+  </button>
+{/snippet}
 
 <style>
   .top {
@@ -127,6 +150,9 @@
   }
   .grow {
     flex: 1;
+  }
+  .icon.on {
+    color: var(--accent);
   }
   .catch {
     position: fixed;

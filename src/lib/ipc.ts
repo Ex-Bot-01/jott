@@ -583,3 +583,82 @@ export const onNpMissing = (handler: (payload: NpMissingPayload) => void) => lis
  * this is for. The helper that claimed otherwise went in issue #1's fix: Tauri does not guarantee an `invoke`
  * fired from an unload hook reaches Rust, and `Editor.svelte`'s `pagehide` handler saves through `save_note`. */
 export const flushOnClose = () => invoke<void>('flush_on_close')
+
+// ---- chat (`crates/jott-core/src/chat/service.rs`; `chat_service.rs` pins these shapes on the Rust side) ----
+
+export interface ChatSettings {
+  baseUrl: string
+  model: string
+  useTools: boolean
+  notesPerSearch: number
+  rerankBaseUrl: string
+  rerankModel: string
+}
+
+export interface ChatStatus {
+  settings: ChatSettings
+  /** Whether a token is saved. The token itself never reaches the window. */
+  chatTokenSaved: boolean
+  rerankTokenSaved: boolean
+  /** An address and a model are set. */
+  ready: boolean
+  /** The credential store could not be asked, in its own words. */
+  secretError: string | null
+}
+
+export type Place = 'thisComputer' | 'network' | 'internet'
+
+export interface HostAsk {
+  host: string
+  place: Place
+  role: 'chat' | 'rerank'
+}
+
+export interface ChatFailure {
+  kind:
+    | 'notConfigured'
+    | 'consentNeeded'
+    | 'busy'
+    | 'stopped'
+    | 'failed'
+    | 'noVault'
+    | 'secret'
+    | 'io'
+    | 'badSlot'
+    | 'badAddress'
+    | 'unreachable'
+    | 'unauthorized'
+    | 'notFound'
+    | 'toolsRefused'
+    | 'refused'
+    | 'malformed'
+    | 'cut'
+  message: string
+  /** For `consentNeeded`: the servers this folder has not allowed yet. */
+  hosts?: HostAsk[]
+}
+
+export interface ChatTurn {
+  text: string
+  /** Notes the model read, in order, once each. */
+  used: string[]
+  toolsRefused: boolean
+}
+
+export type ChatEvent = { type: 'text' | 'step' | 'notice'; text: string }
+
+export type TokenSlot = 'chat' | 'rerank'
+
+export const chatStatus = () => invoke<ChatStatus>('chat_status')
+export const chatSaveSettings = (settings: ChatSettings) => invoke<ChatStatus>('chat_save_settings', { settings })
+/** `null` or blank removes the saved token. */
+export const chatSetToken = (slot: TokenSlot, token: string | null) => invoke<ChatStatus>('chat_set_token', { slot, token })
+/** Tries a server before it is saved. `token: null` uses the saved one. Answers the chat server's model list. */
+export const chatTest = (slot: TokenSlot, base: string, model: string, token: string | null) =>
+  invoke<string[]>('chat_test', { slot, base, model, token })
+export const chatAllow = (hosts: string[]) => completed(invoke<void>('chat_allow', { hosts }))
+export const chatSend = (question: string, mode: SearchMode) => invoke<ChatTurn>('chat_send', { question, mode })
+export const chatStop = () => invoke<boolean>('chat_stop')
+export const chatReset = () => completed(invoke<void>('chat_reset'))
+export const onChatEvent = (handler: (event: ChatEvent) => void) =>
+  listen<ChatEvent>('chat://event', (envelope) => handler(envelope.payload))

@@ -7,11 +7,13 @@
 pub mod about;
 pub mod app_config;
 pub mod app_paths;
+pub mod chat;
 pub mod daily;
 pub mod diagnostics;
 pub mod hashes;
 pub mod history;
 pub mod ipc;
+pub mod llm;
 pub mod ingest;
 pub mod np;
 pub mod sync;

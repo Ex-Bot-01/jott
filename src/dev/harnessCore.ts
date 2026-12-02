@@ -24,6 +24,8 @@ import type {
   WriteResult,
   Item,
   TodayOutcome,
+  ChatStatus,
+  ChatTurn,
 } from '../lib/ipc'
 import { localDay } from '../lib/today'
 import { bus, fixtureVault, listing, scenarioFrom, vault, type Scenario } from './harnessState'
@@ -371,6 +373,45 @@ function harnessOpenToday(today: string): TodayOutcome {
   return { rel, created: true, carriedFrom: last, carried: carried.length, tagged, untagged: 0 }
 }
 
+/** The chat, faked: a server on this computer that searches the fixture notes and streams an answer citing one. The
+ *  first message from a folder asks first, as core does. */
+const fakeChat = {
+  status: {
+    settings: { baseUrl: 'http://localhost:1234/v1', model: 'qwen3-8b', useTools: true, notesPerSearch: 8, rerankBaseUrl: '', rerankModel: '' },
+    chatTokenSaved: false,
+    rerankTokenSaved: false,
+    ready: true,
+    secretError: null,
+  } as ChatStatus,
+  allowed: false,
+  timers: [] as ReturnType<typeof setTimeout>[],
+  stop: null as (() => void) | null,
+}
+
+function chatAnswer(question: string): Promise<ChatTurn> {
+  const words = question.toLowerCase().split(/\W+/).filter((w) => w.length > 3)
+  const notes = vault.files.filter((f) => f.kind === 'Note')
+  const hit = notes.find((f) => words.some((w) => f.text.toLowerCase().includes(w))) ?? notes[0]
+  const line = hit.text.split('\n').find((l) => l.trim() && !l.startsWith('#') && !l.startsWith('---'))?.trim() ?? ''
+  const text = `You wrote about this in \`${hit.rel}\`:\n\n- ${line}\n\nNothing else in the folder mentions it.`
+  const pieces = text.match(/.{1,12}/gs) ?? [text]
+  return new Promise((resolve, reject) => {
+    const at = (ms: number, run: () => void) => fakeChat.timers.push(setTimeout(run, ms))
+    fakeChat.stop = () => {
+      fakeChat.timers.forEach(clearTimeout)
+      fakeChat.timers = []
+      reject({ kind: 'stopped', message: 'Stopped.' })
+    }
+    at(300, () => bus.emit('chat://event', { type: 'step', text: `searched “${words[0] ?? question}” · ${notes.length} notes` }))
+    at(700, () => bus.emit('chat://event', { type: 'step', text: `read ${hit.rel}` }))
+    pieces.forEach((piece, i) => at(900 + i * 45, () => bus.emit('chat://event', { type: 'text', text: piece })))
+    at(950 + pieces.length * 45, () => {
+      fakeChat.stop = null
+      resolve({ text, used: [hit.rel], toolsRefused: false })
+    })
+  })
+}
+
 /** Commands the window may call. An unknown name throws the way a missing command would, rather than answering null:
  *  a harness that quietly succeeds where core refuses is how a UI bug hides until somebody's real folder. */
 export async function invoke<T>(cmd: string, args: Record<string, unknown> = {}): Promise<T> {
@@ -581,6 +622,35 @@ export async function invoke<T>(cmd: string, args: Record<string, unknown> = {})
         return historyStatus()
       case 'history_sync':
         return { ...historyStatus(), lastSync: { atMs: Date.now(), outcome: { kind: 'upToDate' }, error: null } } satisfies HistoryStatus
+      case 'chat_status':
+        return fakeChat.status
+      case 'chat_save_settings': {
+        const settings = args.settings as ChatStatus['settings']
+        fakeChat.status = { ...fakeChat.status, settings, ready: Boolean(settings.baseUrl && settings.model) }
+        return fakeChat.status
+      }
+      case 'chat_set_token':
+        fakeChat.status = { ...fakeChat.status, chatTokenSaved: Boolean(args.token) }
+        return fakeChat.status
+      case 'chat_test':
+        return ['gemma3-12b', 'qwen3-8b']
+      case 'chat_allow':
+        fakeChat.allowed = true
+        return null
+      case 'chat_send':
+        if (!fakeChat.allowed) {
+          throw {
+            kind: 'consentNeeded',
+            message: 'Allow note text from this folder to go to the chat server first.',
+            hosts: [{ host: 'localhost:1234', place: 'thisComputer', role: 'chat' }],
+          }
+        }
+        return chatAnswer(String(args.question ?? ''))
+      case 'chat_stop':
+        fakeChat.stop?.()
+        return true
+      case 'chat_reset':
+        return null
       default:
         throw { kind: 'npRefused', message: `the harness has no command named ${cmd}` }
     }

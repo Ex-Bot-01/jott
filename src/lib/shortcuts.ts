@@ -10,6 +10,7 @@ export type Shortcut =
   | 'palette'
   | 'commands'
   | 'toggle-sidebar'
+  | 'chat'
   | 'close-note'
   | 'new-note'
   | 'new-folder'
@@ -50,6 +51,9 @@ export function shortcutFor(event: KeyLike): Shortcut | null {
       return 'palette'
     case '\\':
       return 'toggle-sidebar'
+    // Ctrl+L: the chat beside the note. The editor's own Ctrl+L (select line) is given up for it.
+    case 'l':
+      return 'chat'
     case 'w':
       return 'close-note'
     case 'r':

@@ -138,3 +138,18 @@ Step 1 includes the rerank client (`POST /rerank`, the same fake-server tests), 
    promised.
 4. **The reranker is a tool the model can choose to use**, not a change to the palette. See *Reranking as the
    model's choice*.
+
+## Where the build differs from this design
+
+- **The panel does not fill the middle when no note is open.** It stays a column on the right, which is enough for a
+  first version, and the empty pane beside it still shows recent notes.
+- **Ctrl+L replaces CodeMirror's own Ctrl+L** (select line) inside the editor. Otherwise one key press would do two
+  things.
+- **The panel's command is called *Ask your notes***, both in the palette and on the top-bar button.
+- **The token can be left empty.** Many self-hosted servers need none, so the token is optional, and Jott sends no
+  `Authorization` header without one.
+- **The settings file is `chat.json` in Jott's data folder.** It is written beside itself and renamed into place, and
+  it is readable by its owner only, like the registry. A file that cannot be read starts from the defaults.
+- **A model that refused tools is not offered them again** for the rest of the conversation, or until the settings
+  are saved again. Without this it would sit through the same refusal on every question.
+- **Notifications move left of the panel** while it is open, so none covers its input.

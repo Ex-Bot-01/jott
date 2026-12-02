@@ -73,6 +73,10 @@ describe('commandList', () => {
     expect(catalogue).toContain('close')
     expect(ids({ ...base, noteEditable: false, noteOpen: false })).not.toContain('close')
   })
+  it('offers the chat only with a folder to ask about', () => {
+    expect(commandList(base).find((c) => c.id === 'chat')).toEqual({ id: 'chat', label: 'Ask your notes', keys: 'Ctrl L' })
+    expect(ids({ ...base, vaultOpen: false, noteEditable: false, noteOpen: false })).not.toContain('chat')
+  })
   it('offers versions only where they are switched on', () => {
     expect(ids({ ...base, versionsOn: false })).not.toContain('versions')
   })

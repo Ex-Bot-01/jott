@@ -93,6 +93,14 @@ fn main() {
             ipc::history_connect,
             ipc::history_disconnect,
             ipc::history_sync,
+            ipc::chat_status,
+            ipc::chat_save_settings,
+            ipc::chat_set_token,
+            ipc::chat_test,
+            ipc::chat_allow,
+            ipc::chat_send,
+            ipc::chat_stop,
+            ipc::chat_reset,
             ipc::flush_on_close
         ])
         .setup(|app| {
