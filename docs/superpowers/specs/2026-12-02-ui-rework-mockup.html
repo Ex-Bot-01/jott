@@ -1,0 +1,249 @@
+<!doctype html>
+<!-- A static picture of the reworked window, for review only. Nothing in the app loads this file.
+     Open it in a browser; #note, #palette, #commands, #empty, #status, #prompt and #dark pick the state shown. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Jott — UI rework mockup</title>
+<style>
+  body {
+    --paper: #fbfbfa; --ink: #262422; --side: #f4f3f1; --surface: #ffffff;
+    --line: color-mix(in srgb, var(--ink) 10%, transparent);
+    --muted: color-mix(in srgb, var(--ink) 58%, transparent);
+    --faint: color-mix(in srgb, var(--ink) 38%, transparent);
+    --hover: color-mix(in srgb, var(--ink) 6%, transparent);
+    --selected: color-mix(in srgb, var(--ink) 9%, transparent);
+    --accent: #4f6bd8; --ok: #3f9a5b; --warn: #c98a1b;
+    font: 13.5px/1.5 "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+    color: var(--ink);
+  }
+  body.s-dark {
+    --paper: #1c1b1a; --ink: #e9e6e2; --side: #222120; --surface: #2a2927; --accent: #8aa0ff;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; height: 100vh; background: var(--paper); overflow: hidden; }
+  .window { display: grid; grid-template-columns: 248px 1fr; height: 100vh; }
+  body.s-no-side .window { grid-template-columns: 0 1fr; }
+  body.s-no-side aside { display: none; }
+
+  /* sidebar */
+  aside { background: var(--side); border-right: 1px solid var(--line); display: flex; flex-direction: column; min-width: 0; }
+  .vault { display: flex; align-items: center; gap: 6px; height: 40px; padding: 0 8px 0 12px; }
+  .vault .name { font-weight: 600; flex: 1; display: flex; align-items: center; gap: 4px; padding: 3px 6px; margin-left: -6px; border-radius: 6px; }
+  .vault .name:hover { background: var(--hover); }
+  .vault .name .chev { color: var(--faint); font-size: 10px; }
+  .icon { width: 26px; height: 26px; display: inline-grid; place-items: center; border-radius: 6px; color: var(--muted); border: 0; background: none; font: inherit; }
+  .icon:hover { background: var(--hover); color: var(--ink); }
+  .icon svg { width: 16px; height: 16px; stroke: currentColor; fill: none; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+  .find { margin: 2px 10px 8px; display: flex; align-items: center; gap: 8px; height: 30px; padding: 0 10px; border-radius: 7px; color: var(--faint); background: var(--hover); }
+  .find kbd { margin-left: auto; }
+  kbd { font: 11px/1 "Segoe UI", system-ui; color: var(--faint); border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 4px; padding: 2px 5px; background: var(--surface); }
+  .tree { flex: 1; overflow: auto; padding: 2px 6px; }
+  .row { display: flex; align-items: center; gap: 6px; height: 27px; padding: 0 8px; border-radius: 6px; color: var(--ink); white-space: nowrap; }
+  .row:hover { background: var(--hover); }
+  .row.sel { background: var(--selected); font-weight: 500; }
+  .row .tw { width: 12px; color: var(--faint); font-size: 9px; text-align: center; }
+  .row.dim { color: var(--faint); }
+  .row .pend { margin-left: auto; width: 6px; height: 6px; border-radius: 50%; border: 1.5px solid var(--faint); }
+  .ind { padding-left: 26px; }
+  .side-foot { height: 34px; display: flex; align-items: center; gap: 4px; padding: 0 8px; border-top: 1px solid var(--line); }
+  .side-foot .grow { flex: 1; }
+  .idx { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 12px; padding: 3px 8px; border-radius: 6px; }
+  .idx:hover { background: var(--hover); }
+  .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--ok); }
+  .dot.busy { background: var(--accent); animation: pulse 1.2s infinite; }
+  @keyframes pulse { 50% { opacity: .35; } }
+
+  /* main */
+  main { display: flex; flex-direction: column; min-width: 0; position: relative; }
+  .top { height: 40px; display: flex; align-items: center; gap: 6px; padding: 0 10px; }
+  .crumb { color: var(--faint); display: flex; gap: 6px; align-items: center; }
+  .crumb b { color: var(--ink); font-weight: 500; }
+  .saved { color: var(--faint); font-size: 12px; margin-left: 6px; }
+  .top .grow { flex: 1; }
+  .progress { position: absolute; top: 0; left: 0; height: 2px; width: 38%; background: var(--accent); }
+  .page { flex: 1; overflow: auto; }
+  .doc { max-width: 700px; margin: 0 auto; padding: 36px 48px 120px; font-size: 15.5px; line-height: 1.7; }
+  .doc h1 { font-size: 28px; line-height: 1.25; margin: 0 0 18px; font-weight: 650; letter-spacing: -.01em; }
+  .doc h2 { font-size: 19px; margin: 28px 0 8px; font-weight: 600; }
+  .doc p { margin: 0 0 14px; }
+  .doc .mk { color: var(--faint); }
+  .doc a { color: var(--accent); text-decoration: none; border-bottom: 1px solid color-mix(in srgb, var(--accent) 35%, transparent); }
+  .doc .task { display: flex; gap: 10px; align-items: baseline; margin: 2px 0; }
+  .doc .box { width: 14px; height: 14px; border: 1.5px solid var(--faint); border-radius: 4px; transform: translateY(2px); flex: none; }
+  .doc .box.on { background: var(--accent); border-color: var(--accent); }
+  .doc .done { color: var(--faint); text-decoration: line-through; }
+  .doc .caret { display: inline-block; width: 1.5px; height: 1.2em; background: var(--accent); vertical-align: -3px; }
+  .doc .seltext { background: color-mix(in srgb, var(--accent) 22%, transparent); }
+  .bubble { position: absolute; display: flex; gap: 2px; padding: 3px; border-radius: 8px; background: var(--ink); color: var(--paper); box-shadow: 0 6px 20px rgba(0,0,0,.18); }
+  .bubble span { padding: 3px 8px; border-radius: 5px; font-size: 12.5px; }
+  .bubble span:hover { background: color-mix(in srgb, var(--paper) 18%, transparent); }
+
+  /* empty */
+  .empty { max-width: 520px; margin: 12vh auto 0; padding: 0 24px; }
+  .empty h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .06em; color: var(--faint); font-weight: 600; margin: 0 0 8px; }
+  .empty .r { display: flex; justify-content: space-between; padding: 7px 10px; border-radius: 7px; margin: 0 -10px; }
+  .empty .r:hover { background: var(--hover); }
+  .empty .r small { color: var(--faint); }
+  .empty .acts { display: flex; gap: 18px; margin-top: 34px; color: var(--muted); }
+  .empty .acts span { display: flex; gap: 6px; align-items: center; }
+
+  /* overlays */
+  .scrim { position: fixed; inset: 0; background: color-mix(in srgb, #000 22%, transparent); display: none; }
+  .palette { position: fixed; top: 11vh; left: 50%; transform: translateX(-50%); width: 640px; background: var(--surface); border-radius: 12px; box-shadow: 0 24px 60px rgba(0,0,0,.25), 0 0 0 1px var(--line); overflow: hidden; display: none; }
+  .palette .q { display: flex; align-items: center; gap: 10px; height: 50px; padding: 0 16px; border-bottom: 1px solid var(--line); font-size: 16px; }
+  .palette .q svg { width: 18px; height: 18px; stroke: var(--faint); fill: none; stroke-width: 1.8; }
+  .palette .q .typed { flex: 1; }
+  .palette .sec { padding: 8px 16px 4px; font-size: 11.5px; color: var(--faint); font-weight: 600; letter-spacing: .04em; text-transform: uppercase; }
+  .palette .it { margin: 0 6px; padding: 8px 10px; border-radius: 7px; display: grid; grid-template-columns: 1fr auto; gap: 2px 12px; }
+  .palette .it.on { background: var(--selected); }
+  .palette .it .t { font-weight: 500; }
+  .palette .it .t small { color: var(--faint); font-weight: 400; margin-left: 6px; }
+  .palette .it .s { grid-column: 1; color: var(--muted); font-size: 12.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .palette .it .tag { grid-row: 1; grid-column: 2; font-size: 11px; color: var(--faint); }
+  .palette mark { background: color-mix(in srgb, var(--warn) 30%, transparent); color: inherit; border-radius: 2px; }
+  .palette .foot { display: flex; gap: 16px; padding: 8px 16px; border-top: 1px solid var(--line); color: var(--faint); font-size: 12px; margin-top: 6px; }
+  .palette .foot .grow { flex: 1; }
+  .prompt { position: fixed; top: 22vh; left: 50%; transform: translateX(-50%); width: 420px; background: var(--surface); border-radius: 12px; box-shadow: 0 24px 60px rgba(0,0,0,.25), 0 0 0 1px var(--line); padding: 16px; display: none; }
+  .prompt label { font-size: 12.5px; color: var(--muted); }
+  .prompt .in { margin: 6px 0 12px; height: 34px; border: 1px solid var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 20%, transparent); border-radius: 7px; padding: 6px 10px; }
+  .prompt .in .seltext { background: color-mix(in srgb, var(--accent) 25%, transparent); }
+  .prompt .btns { display: flex; justify-content: flex-end; gap: 8px; }
+  .btn { padding: 5px 12px; border-radius: 7px; border: 1px solid var(--line); background: var(--surface); font-size: 13px; }
+  .btn.primary { background: var(--ink); color: var(--paper); border-color: var(--ink); }
+  .pop { position: fixed; left: 10px; bottom: 42px; width: 300px; background: var(--surface); border-radius: 10px; box-shadow: 0 14px 40px rgba(0,0,0,.2), 0 0 0 1px var(--line); padding: 12px 14px; display: none; font-size: 12.5px; }
+  .pop h3 { margin: 0 0 8px; font-size: 13px; }
+  .pop .l { display: flex; justify-content: space-between; padding: 3px 0; color: var(--muted); }
+  .pop .l b { color: var(--ink); font-weight: 500; }
+  .pop .acts { display: flex; gap: 8px; margin-top: 10px; }
+  .toast { position: fixed; right: 16px; bottom: 16px; width: 320px; background: var(--surface); border-radius: 10px; box-shadow: 0 14px 40px rgba(0,0,0,.18), 0 0 0 1px var(--line); padding: 12px 14px; font-size: 12.5px; }
+  .toast .bar { height: 4px; border-radius: 2px; background: var(--hover); margin: 8px 0 2px; overflow: hidden; }
+  .toast .bar i { display: block; height: 100%; width: 41%; background: var(--accent); }
+  .toast small { color: var(--faint); }
+
+  body.s-palette .scrim, body.s-palette .palette, body.s-commands .scrim, body.s-commands .palette,
+  body.s-prompt .scrim, body.s-prompt .prompt, body.s-status .pop { display: block; }
+  .only-cmd { display: none; } body.s-commands .only-cmd { display: block; } body.s-commands .only-search { display: none; }
+  .only-empty { display: none; } body.s-empty .only-empty { display: block; } body.s-empty .only-note { display: none; }
+  .toast { display: none; } body.s-status .toast { display: block; }
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute">
+  <symbol id="i-side" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></symbol>
+  <symbol id="i-gear" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></symbol>
+  <symbol id="i-more" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></symbol>
+  <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></symbol>
+</svg>
+
+<div class="window">
+  <aside>
+    <div class="vault">
+      <span class="name">Notes <span class="chev">▾</span></span>
+      <button class="icon" title="New note (Ctrl+N)"><svg><use href="#i-plus"/></svg></button>
+      <button class="icon" title="Hide sidebar (Ctrl+\)"><svg><use href="#i-side"/></svg></button>
+    </div>
+    <div class="find"><svg width="14" height="14" style="stroke:currentColor;fill:none;stroke-width:1.8"><use href="#i-search"/></svg> Search or jump to… <kbd>Ctrl P</kbd></div>
+    <div class="tree">
+      <div class="row"><span class="tw">▸</span>daily</div>
+      <div class="row"><span class="tw">▾</span>field-log</div>
+      <div class="row ind">2026-11-14</div>
+      <div class="row ind">2026-11-15<span class="pend" title="Not indexed yet"></span></div>
+      <div class="row"><span class="tw">▸</span>projects</div>
+      <div class="row sel"><span class="tw"></span>kestrel</div>
+      <div class="row"><span class="tw"></span>stormcock</div>
+      <div class="row dim"><span class="tw"></span>scratch.txt</div>
+    </div>
+    <div class="side-foot">
+      <span class="idx" title="Index and search status"><span class="dot"></span>Up to date</span>
+      <span class="grow"></span>
+      <button class="icon" title="Settings (Ctrl+,)"><svg><use href="#i-gear"/></svg></button>
+    </div>
+  </aside>
+
+  <main>
+    <div class="progress" style="display:none"></div>
+    <div class="top only-note">
+      <span class="crumb">field-log <span>/</span> <b>kestrel</b></span>
+      <span class="saved">Saved</span>
+      <span class="grow"></span>
+      <button class="icon" title="Note actions"><svg><use href="#i-more"/></svg></button>
+    </div>
+    <div class="page only-note" style="position:relative">
+      <div class="doc">
+        <h1>Kestrel notes</h1>
+        <p>The <span class="mk">**</span><b>kestrel</b><span class="mk">**</span> sat on the gatepost, hunting. <span class="seltext">Grandmother called it a stormcock</span>.</p>
+        <p>See <a>field log</a> and <a>stormcock</a> for the rest.</p>
+        <h2>To check</h2>
+        <div class="task"><span class="box"></span><span>Ask about the county names</span></div>
+        <div class="task"><span class="box on"></span><span class="done">Photo of the gatepost</span></div>
+        <p style="margin-top:14px">Seen again at 16:40<span class="caret"></span></p>
+      </div>
+      <div class="bubble" style="left: calc(50% - 30px); top: 82px;"><span><b>B</b></span><span><i>I</i></span><span>Link</span><span>Code</span><span>H</span><span>☐</span></div>
+    </div>
+
+    <div class="top only-empty"><span class="grow"></span></div>
+    <div class="empty only-empty">
+      <h2>Recent</h2>
+      <div class="r"><span>kestrel</span><small>2 min ago</small></div>
+      <div class="r"><span>field-log / 2026-11-15</span><small>yesterday</small></div>
+      <div class="r"><span>stormcock</span><small>Mon</small></div>
+      <div class="r"><span>projects / offer</span><small>28 Nov</small></div>
+      <div class="acts">
+        <span><kbd>Ctrl P</kbd> search</span><span><kbd>Ctrl N</kbd> new note</span><span><kbd>Ctrl \</kbd> sidebar</span>
+      </div>
+    </div>
+  </main>
+</div>
+
+<div class="scrim"></div>
+<div class="palette">
+  <div class="q"><svg viewBox="0 0 24 24"><use href="#i-search"/></svg>
+    <span class="typed only-search">kestrel</span><span class="typed only-cmd">&gt; mov</span>
+    <kbd>Esc</kbd></div>
+  <div class="only-search">
+    <div class="sec">Notes</div>
+    <div class="it on"><span class="t">kestrel <small>/</small></span></div>
+    <div class="sec">In your notes</div>
+    <div class="it"><span class="t">2026-11-15 <small>field-log</small></span><span class="s">Frost. No <mark>kestrel</mark>. The buzzards came back before eight.</span></div>
+    <div class="it"><span class="t">stormcock</span><span class="s">Old name for the merlin or the <mark>kestrel</mark>, depending on the county.</span></div>
+    <div class="it"><span class="t">2026-11-14 <small>field-log</small></span><span class="s">Two buzzards over the plantation. The stormcock again at 16:40.</span><span class="tag">by meaning</span></div>
+    <div class="foot"><span>↑↓ choose</span><span>↵ open</span><span class="grow"></span><span>&gt; for commands</span></div>
+  </div>
+  <div class="only-cmd">
+    <div class="sec">Commands</div>
+    <div class="it on"><span class="t">Move note to…</span><span class="tag">Ctrl Shift M</span></div>
+    <div class="it"><span class="t">Move folder to…</span><span class="tag"></span></div>
+    <div class="sec" style="opacity:.0;height:4px;padding:0"></div>
+    <div class="foot"><span>↑↓ choose</span><span>↵ run</span><span class="grow"></span><span>Backspace for search</span></div>
+  </div>
+</div>
+<div class="prompt">
+  <label>New note in <b>field-log</b></label>
+  <div class="in"><span class="seltext">Untitled</span></div>
+  <div class="btns"><span class="btn">Cancel</span><span class="btn primary">Create</span></div>
+</div>
+<div class="pop">
+  <h3>Search index</h3>
+  <div class="l"><span>Notes indexed</span><b>9 of 10</b></div>
+  <div class="l"><span>Searched by meaning</span><b>8 notes</b></div>
+  <div class="l"><span>Search matches</span><b>words + meaning</b></div>
+  <div class="l"><span>Ranking model</span><b>downloading</b></div>
+  <div class="acts"><span class="btn">Index now</span><span class="btn">Search settings…</span></div>
+</div>
+<div class="toast">
+  <b>Downloading the ranking model</b>
+  <div class="bar"><i></i></div>
+  <small>248 of 606 MB · search works meanwhile</small>
+</div>
+<script>
+  const s = location.hash.slice(1).split(',');
+  for (const k of s) if (k) document.body.classList.add('s-' + k);
+  if (s.includes('status')) { document.querySelector('.dot').classList.add('busy'); document.querySelector('.progress').style.display = 'block'; document.querySelector('.idx').lastChild.textContent = 'Indexing 9 of 10'; }
+  if (!s.includes('note') && !s.includes('palette') && !s.includes('commands') && !s.includes('status')) document.querySelector('.bubble').style.display = s.includes('prompt') ? 'none' : '';
+  if (s.includes('palette') || s.includes('commands') || s.includes('prompt') || s.includes('status') || s.includes('empty')) document.querySelector('.bubble').style.display = 'none';
+</script>
+</body>
+</html>
