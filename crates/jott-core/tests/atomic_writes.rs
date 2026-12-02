@@ -51,6 +51,8 @@ fn a_rewritten_file_is_written_aside_and_moved_into_place() {
         ("crates/jott-core/src/vault/store.rs", "fn save(&self, entries: &[VaultEntry])"),
         ("crates/jott-core/src/vault/stamps.rs", "pub fn save(&self) -> Result<(), StoreError>"),
         ("crates/jott-core/src/ingest/consent.rs", "fn set_key(path: &Path, table: &'static str"),
+        // History's state and the chat settings (`chat.json`) both go through this one.
+        ("crates/jott-core/src/history.rs", "fn write_private(path: &Path, text: &str)"),
     ];
     for (file, signature) in writers {
         let name = file.rsplit('/').next().unwrap();

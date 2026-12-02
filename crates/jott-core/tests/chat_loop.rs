@@ -322,3 +322,10 @@ async fn a_long_note_is_cut_and_says_so() {
     assert_eq!(result["text"].as_str().unwrap().len(), 10);
     assert_eq!(result["truncated"], true);
 }
+
+#[test]
+fn events_reach_the_window_as_a_type_and_a_text() {
+    assert_eq!(serde_json::to_value(ChatEvent::Step("read kestrel.md".into())).unwrap(), json!({"type": "step", "text": "read kestrel.md"}));
+    assert_eq!(serde_json::to_value(ChatEvent::Text("Hi".into())).unwrap(), json!({"type": "text", "text": "Hi"}));
+    assert_eq!(serde_json::to_value(ChatEvent::Notice("n".into())).unwrap()["type"], "notice");
+}

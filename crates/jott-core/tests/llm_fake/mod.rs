@@ -7,6 +7,9 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::sync::mpsc;
 
+/// A piece that writes nothing and holds the connection open for a while, for tests that stop an answer midway.
+pub const PAUSE: &str = "pause";
+
 /// What the fake saw of one request.
 #[derive(Debug)]
 pub struct Seen {
@@ -57,8 +60,14 @@ pub async fn fake(answers: Vec<Vec<String>>) -> (String, mpsc::UnboundedReceiver
             let body = String::from_utf8_lossy(&raw[head_end..head_end + length]).to_string();
             let _ = tx.send(Seen { line, headers, body });
             for piece in pieces {
-                socket.write_all(piece.as_bytes()).await.unwrap();
-                socket.flush().await.unwrap();
+                if piece == PAUSE {
+                    tokio::time::sleep(Duration::from_secs(2)).await;
+                    continue;
+                }
+                if socket.write_all(piece.as_bytes()).await.is_err() {
+                    break;
+                }
+                let _ = socket.flush().await;
                 tokio::time::sleep(Duration::from_millis(15)).await;
             }
             let _ = socket.shutdown().await;

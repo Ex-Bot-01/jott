@@ -20,6 +20,15 @@ impl Slot {
             Slot::Rerank => "rerank-endpoint",
         }
     }
+
+    /// The window's name for a slot: `chat` or `rerank`.
+    pub fn from_label(label: &str) -> Option<Slot> {
+        match label {
+            "chat" => Some(Slot::Chat),
+            "rerank" => Some(Slot::Rerank),
+            _ => None,
+        }
+    }
 }
 
 pub const SERVICE: &str = "Jott";
@@ -98,5 +107,12 @@ mod tests {
         s.remove(Slot::Chat).unwrap();
         assert_eq!(s.get(Slot::Chat).unwrap(), None);
         assert_eq!(s.get(Slot::Rerank).unwrap().as_deref(), Some("b"));
+    }
+
+    #[test]
+    fn the_window_names_slots_by_role() {
+        assert_eq!(Slot::from_label("chat"), Some(Slot::Chat));
+        assert_eq!(Slot::from_label("rerank"), Some(Slot::Rerank));
+        assert_eq!(Slot::from_label("Chat"), None);
     }
 }

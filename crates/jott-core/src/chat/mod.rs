@@ -4,7 +4,9 @@
 //! The loop depends on [`Notes`] rather than on the session, so it can be tested with a few notes in memory and a
 //! fake model server. [`VaultSession`](crate::ipc::VaultSession) implements it for real in `session.rs`.
 
+mod service;
 mod session;
+pub use service::{Allowed, ChatConfig, ChatFailure, ChatService, ChatSettingsDto, ChatStatus, HostAsk, Place, TurnDto};
 pub use session::SessionNotes;
 pub mod tools;
 
@@ -83,8 +85,9 @@ impl Default for ChatSettings {
     }
 }
 
-/// What the window hears while a turn runs.
-#[derive(Debug, Clone, PartialEq)]
+/// What the window hears while a turn runs, as `{"type": "text" | "step" | "notice", "text": …}`.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+#[serde(tag = "type", content = "text", rename_all = "lowercase")]
 pub enum ChatEvent {
     /// More of the answer.
     Text(String),

@@ -7,6 +7,8 @@
 //! emission, nothing else.
 
 use jott_core::about::AboutInfo;
+use jott_core::chat::{ChatFailure, ChatService, ChatSettingsDto, ChatStatus, TurnDto};
+use jott_core::llm::{Slot, SystemSecrets};
 use jott_core::app_paths::app_data_dir;
 use jott_core::sync::guarded;
 use jott_core::diagnostics::{Journal, LocalRecord, RunRecord};
@@ -54,6 +56,8 @@ pub struct App {
     /// started again. Taken when a session opens; shut down at quit if no vault ever claimed it, because an np
     /// left running after Jott exits keeps its index open on Windows.
     warm: Mutex<Option<Arc<NpClient>>>,
+    /// The chat's settings, conversation and Stop. Its tokens live in the operating system's credential store.
+    chat: Arc<ChatService>,
 }
 
 impl App {
@@ -64,7 +68,9 @@ impl App {
             app_data_dir().map(|data| (data, false)).unwrap_or_else(|_| (std::env::temp_dir().join("jott"), true));
         let store = VaultStore::new(data.clone());
         let journal = Arc::new(Journal::open(&data));
+        let chat = Arc::new(ChatService::open(&data, Arc::new(SystemSecrets)));
         App {
+            chat,
             store,
             data,
             np_bundle,
@@ -671,3 +677,68 @@ pub fn close_for_quit(handle: &AppHandle) {
 // The commands above are the whole surface, and `main.rs` registers them by name. `src/lib/ipc.ts` is the
 // other half of that list: a name added on one side only shows up as `Command not found` in the window, so
 // keep the two in step — the payload *shapes* they share are pinned by `crates/jott-core/tests/ipc_surface.rs`.
+
+// ---- Chat: each command is one call into `jott_core::chat::ChatService`. ----
+
+fn slot(label: &str) -> Result<Slot, ChatFailure> {
+    Slot::from_label(label).ok_or_else(|| ChatFailure { kind: "badSlot", message: format!("no token slot called {label}"), hosts: Vec::new() })
+}
+
+fn no_vault_failure() -> ChatFailure {
+    ChatFailure { kind: "noVault", message: IpcError::no_vault().message, hosts: Vec::new() }
+}
+
+#[tauri::command]
+pub fn chat_status(app: State<'_, App>) -> ChatStatus {
+    app.chat.status()
+}
+
+#[tauri::command]
+pub fn chat_save_settings(settings: ChatSettingsDto, app: State<'_, App>) -> Result<ChatStatus, ChatFailure> {
+    app.chat.save_settings(settings)
+}
+
+/// Saves a token, or removes it when `token` is null or blank. The token goes straight to the credential store.
+#[tauri::command]
+pub fn chat_set_token(slot: String, token: Option<String>, app: State<'_, App>) -> Result<ChatStatus, ChatFailure> {
+    app.chat.set_token(self::slot(&slot)?, token.as_deref())
+}
+
+#[tauri::command]
+pub async fn chat_test(
+    slot: String,
+    base: String,
+    model: String,
+    token: Option<String>,
+    app: State<'_, App>,
+) -> Result<Vec<String>, ChatFailure> {
+    app.chat.test(self::slot(&slot)?, &base, &model, token.as_deref()).await
+}
+
+/// Remembers that note text from the open folder may go to these hosts.
+#[tauri::command]
+pub fn chat_allow(hosts: Vec<String>, app: State<'_, App>) -> Result<(), ChatFailure> {
+    let session = app.current().map_err(|_| no_vault_failure())?;
+    app.chat.allow(session.vault(), &hosts)
+}
+
+/// Asks about the open folder. Text and tool steps arrive as `chat://event` while the answer is written.
+#[tauri::command]
+pub async fn chat_send(question: String, mode: String, handle: AppHandle, app: State<'_, App>) -> Result<TurnDto, ChatFailure> {
+    let session = app.current().map_err(|_| no_vault_failure())?;
+    let chat = app.chat.clone();
+    chat.send(session, mode, question, move |event| {
+        let _ = handle.emit("chat://event", &event);
+    })
+    .await
+}
+
+#[tauri::command]
+pub fn chat_stop(app: State<'_, App>) -> bool {
+    app.chat.stop()
+}
+
+#[tauri::command]
+pub fn chat_reset(app: State<'_, App>) {
+    app.chat.reset()
+}
