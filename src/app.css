@@ -12,7 +12,7 @@
    empty window. Inheriting the browser's canvas colour is only safe when you also inherit its background. */
 :root {
   color-scheme: light dark;
-  --paper: #fbfbfa;
+  --paper: #fafaf9;
   --ink: #262422;
   font: 13.5px/1.5 "Segoe UI Variable Text", "Segoe UI", system-ui, Roboto, sans-serif;
   -webkit-font-smoothing: antialiased;
