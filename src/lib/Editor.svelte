@@ -436,7 +436,8 @@
         { key: 'Mod-k', mac: 'Mod-k', run: () => runMark('link') },
         // Ahead of the defaults, where Mod-Enter inserts a blank line; on a line with no task it still does.
         { key: 'Mod-Enter', run: toggleTasks },
-        ...defaultKeymap,
+        // Ctrl+L belongs to the window (the chat), so CodeMirror's select-line binding is left out.
+        ...defaultKeymap.filter((binding) => binding.key !== 'Mod-l'),
         ...historyKeymap,
         // On a list item, Tab and Shift+Tab move the item with its sub-items (`listIndent.ts`); anywhere else they fall
         // through to CodeMirror's ordinary indent below.

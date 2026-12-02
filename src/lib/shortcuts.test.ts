@@ -48,6 +48,13 @@ describe('the modified keys', () => {
     expect(shortcutFor(key({ ctrlKey: true, key: 'w' }))).toBe('close-note')
   })
 
+  it('opens and closes the chat on Ctrl+L, and only with Ctrl', () => {
+    expect(shortcutFor(key({ ctrlKey: true, key: 'l' }))).toBe('chat')
+    expect(shortcutFor(key({ ctrlKey: true, key: 'L' }))).toBe('chat')
+    expect(shortcutFor(key({ key: 'l' }))).toBeNull()
+    expect(shortcutFor(key({ ctrlKey: true, shiftKey: true, key: 'L' }))).toBeNull()
+  })
+
   it('no longer binds the daily note’s keys', () => {
     expect(shortcutFor(key({ ctrlKey: true, key: 't' }))).toBeNull()
     expect(shortcutFor(key({ ctrlKey: true, shiftKey: true, key: 'T' }))).toBeNull()

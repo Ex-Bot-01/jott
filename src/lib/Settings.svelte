@@ -13,6 +13,7 @@
   import type { HistoryStatus } from './ipc'
   import type { HistoryAction } from './history'
   import HistorySection from './HistorySection.svelte'
+  import ChatSection from './ChatSection.svelte'
   import About from './About.svelte'
   import type { AboutInfo } from './ipc'
   import { openUrl } from '@tauri-apps/plugin-opener'
@@ -87,6 +88,7 @@
     { id: 'search', label: 'Search' },
     { id: 'ranking', label: 'Ranking model' },
     { id: 'embeddings', label: 'Embeddings' },
+    { id: 'chat', label: 'Chat' },
     { id: 'versions', label: 'Versions' },
     { id: 'about', label: 'About' },
   ]
@@ -302,6 +304,10 @@
       </button>
     </div>
   </fieldset>
+
+  <div data-section="chat">
+    <ChatSection />
+  </div>
 
   <div data-section="versions">
     <HistorySection status={history} {vaultOpen} busy={historyBusy} error={historyError} {onhistory} />

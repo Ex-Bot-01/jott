@@ -71,6 +71,7 @@ export type CommandId =
   | 'close'
   | 'versions'
   | 'toggle-sidebar'
+  | 'chat'
   | 'open-folder'
   | 'settings'
   | 'about'
@@ -113,6 +114,7 @@ export function commandList(facts: CommandFacts): Command[] {
     if (facts.versionsOn) list.push({ id: 'versions', label: 'Show earlier versions…' })
   }
   if (facts.noteOpen) list.push({ id: 'close', label: 'Close note', keys: 'Ctrl W' })
+  if (facts.vaultOpen) list.push({ id: 'chat', label: 'Ask your notes', keys: 'Ctrl L' })
   list.push({ id: 'toggle-sidebar', label: 'Show or hide the sidebar', keys: 'Ctrl \\' })
   if (facts.vaultOpen) list.push({ id: 'index-now', label: 'Index now' })
   if (facts.canAllowEmbeddings) list.push({ id: 'allow-embeddings', label: 'Allow the embeddings download' })

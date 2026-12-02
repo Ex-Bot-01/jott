@@ -1,0 +1,127 @@
+// The chat panel's rules, kept out of the component so they can be tested: how a conversation grows as events
+// arrive, how an answer is split into text, code and links to notes, and the sentences the panel says.
+
+import type { ChatEvent, ChatFailure, HostAsk, Place } from './ipc'
+
+export interface ChatEntry {
+  id: number
+  role: 'user' | 'assistant'
+  text: string
+  /** What the model did, one line per tool call: "searched “buzzards” · 3 notes". */
+  steps: string[]
+  /** Sentences about how this answer was made, e.g. that the model could not call tools. */
+  notices: string[]
+  /** Notes the model read. */
+  used: string[]
+  state: 'writing' | 'done' | 'stopped' | 'failed'
+  error?: string
+}
+
+let nextId = 1
+
+export function userEntry(text: string): ChatEntry {
+  return { id: nextId++, role: 'user', text, steps: [], notices: [], used: [], state: 'done' }
+}
+
+export function answerEntry(): ChatEntry {
+  return { id: nextId++, role: 'assistant', text: '', steps: [], notices: [], used: [], state: 'writing' }
+}
+
+/** Applies a streamed event to the answer being written, which is the last entry. Events that arrive when no answer
+ *  is being written (a late one after Stop) change nothing. */
+export function applyEvent(entries: ChatEntry[], event: ChatEvent): ChatEntry[] {
+  const last = entries[entries.length - 1]
+  if (!last || last.role !== 'assistant' || last.state !== 'writing') return entries
+  const next: ChatEntry = { ...last }
+  if (event.type === 'text') next.text = last.text + event.text
+  else if (event.type === 'step') next.steps = [...last.steps, event.text]
+  else next.notices = [...last.notices, event.text]
+  return [...entries.slice(0, -1), next]
+}
+
+/** Closes the answer being written, with the turn's result or the reason it ended. */
+export function finishAnswer(
+  entries: ChatEntry[],
+  end: { text: string; used: string[] } | { failure: ChatFailure },
+): ChatEntry[] {
+  const last = entries[entries.length - 1]
+  if (!last || last.role !== 'assistant' || last.state !== 'writing') return entries
+  if ('failure' in end) {
+    if (end.failure.kind === 'stopped') return [...entries.slice(0, -1), { ...last, state: 'stopped' }]
+    return [...entries.slice(0, -1), { ...last, state: 'failed', error: failureWords(end.failure) }]
+  }
+  // The finished text is the authority: a stream event lost on the way must not leave the answer short.
+  return [...entries.slice(0, -1), { ...last, text: end.text || last.text, used: end.used, state: 'done' }]
+}
+
+export type Segment =
+  | { kind: 'text'; text: string }
+  | { kind: 'strong'; text: string }
+  | { kind: 'code'; text: string }
+  | { kind: 'link'; rel: string; text: string }
+
+/** Splits an answer into plain text, `**bold**`, `code` and links. A code span that names a note in the folder (with
+ *  or without its `.md`) becomes a link to it; any other code span stays code, so a path the model invented is not
+ *  dressed up as something that can be opened. */
+export function segments(text: string, notes: ReadonlySet<string>): Segment[] {
+  const out: Segment[] = []
+  const pattern = /`([^`\n]+)`|\*\*([^*\n]+)\*\*/g
+  let at = 0
+  for (const match of text.matchAll(pattern)) {
+    const start = match.index ?? 0
+    if (start > at) out.push({ kind: 'text', text: text.slice(at, start) })
+    if (match[1] !== undefined) {
+      const rel = resolveNote(match[1], notes)
+      out.push(rel ? { kind: 'link', rel, text: match[1] } : { kind: 'code', text: match[1] })
+    } else {
+      out.push({ kind: 'strong', text: match[2] })
+    }
+    at = start + match[0].length
+  }
+  if (at < text.length) out.push({ kind: 'text', text: text.slice(at) })
+  return out
+}
+
+/** The note a cited path names, or null. Tolerates a leading `./` or `/` and a missing `.md`. */
+export function resolveNote(cited: string, notes: ReadonlySet<string>): string | null {
+  const path = cited.trim().replace(/^\.?\//, '').replace(/\\/g, '/')
+  if (notes.has(path)) return path
+  if (notes.has(`${path}.md`)) return `${path}.md`
+  return null
+}
+
+export function placeWords(place: Place): string {
+  return place === 'thisComputer' ? 'on this computer' : place === 'network' ? 'on your network' : 'on the internet'
+}
+
+/** The question before the first message from a folder leaves: where the note text goes. */
+export function consentSentence(folder: string, hosts: HostAsk[]): string {
+  const where = hosts.map((h) => `${h.host} (${placeWords(h.place)}${h.role === 'rerank' ? ', the ranking server' : ''})`)
+  const list = where.length === 1 ? where[0] : `${where.slice(0, -1).join(', ')} and ${where[where.length - 1]}`
+  return `Chatting sends your question and the text of notes from ${folder} to ${list}. Allow it for this folder?`
+}
+
+/** What the panel says when a turn did not happen. Core's message is already a sentence; a few kinds get a hint about
+ *  what to do next as well. */
+export function failureWords(failure: ChatFailure): string {
+  switch (failure.kind) {
+    case 'unauthorized':
+      return `${failure.message}. Check the token in Settings → Chat.`
+    case 'unreachable':
+      return `${failure.message}. Is the server running?`
+    case 'notConfigured':
+      return failure.message
+    default:
+      return failure.message
+  }
+}
+
+export const CHAT_MIN = 300
+export const CHAT_DEFAULT = 400
+export const CHAT_MAX = 720
+export const CHAT_WIDTH_KEY = 'jott.chat.width'
+
+export function clampChatWidth(px: number, viewport: number): number {
+  const max = Math.max(CHAT_MIN, Math.min(CHAT_MAX, Math.floor(viewport * 0.5)))
+  return Math.round(Math.min(max, Math.max(CHAT_MIN, px)))
+}

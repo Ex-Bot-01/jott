@@ -4,7 +4,7 @@
   // Everything factual here came from a command or an event; the decisions live in the tested modules
   // (`tree.ts`, `saveState.ts`, `statusLine.ts`) and in `jott-core`.
 
-  import { onDestroy, onMount } from 'svelte'
+  import { onDestroy, onMount, tick } from 'svelte'
   import Settings from './lib/Settings.svelte'
   import VersionsPanel from './lib/VersionsPanel.svelte'
   import { canRestore, type HistoryAction } from './lib/history'
@@ -34,6 +34,8 @@
 } from './lib/tree'
   import type { TreeAction } from './lib/tree'
   import { bareKeyFor, escapeAction, isTypingTarget, shortcutFor } from './lib/shortcuts'
+  import ChatPanel from './lib/ChatPanel.svelte'
+  import { CHAT_DEFAULT, CHAT_WIDTH_KEY, clampChatWidth } from './lib/chat'
   import { searchIsCurrent } from './lib/searchState'
   import { consentSentence, modelReadySentence, statusFor, type Status } from './lib/statusLine'
   import { cardSentences } from './lib/consentHelp'
@@ -356,6 +358,42 @@
       // No storage: the choice lasts this run.
     }
   }
+  /** The chat beside the note (Ctrl+L): whether it is open and how wide, both remembered. */
+  const CHAT_OPEN_KEY = 'jott.chatOpen'
+  let chatOpen = $state(typeof localStorage !== 'undefined' && localStorage.getItem(CHAT_OPEN_KEY) === '1')
+  let chatPx = $state(
+    clampChatWidth(Number((typeof localStorage !== 'undefined' && localStorage.getItem(CHAT_WIDTH_KEY)) || CHAT_DEFAULT), innerWidth),
+  )
+  let chatPanel = $state<ChatPanel>()
+  let draggingChat = $state(false)
+  function setChatOpen(open: boolean) {
+    chatOpen = open
+    try {
+      localStorage.setItem(CHAT_OPEN_KEY, open ? '1' : '0')
+    } catch {
+      // No storage: the choice lasts this run.
+    }
+    if (open) void tick().then(() => chatPanel?.focusInput())
+  }
+  function startChatDrag(event: PointerEvent) {
+    if (event.button !== 0) return
+    ;(event.currentTarget as HTMLElement).setPointerCapture?.(event.pointerId)
+    draggingChat = true
+  }
+  function moveChatDrag(event: PointerEvent) {
+    if (draggingChat) chatPx = clampChatWidth(viewport.w - event.clientX, viewport.w)
+  }
+  function endChatDrag() {
+    if (!draggingChat) return
+    draggingChat = false
+    try {
+      localStorage.setItem(CHAT_WIDTH_KEY, String(chatPx))
+    } catch {
+      // No storage: the width lasts this run.
+    }
+  }
+  /** Every note path in the folder, so the chat can turn a cited path into a link. */
+  const notePaths = $derived(new Set((listing?.nodes ?? []).filter((n) => n.kind === 'Note' || n.kind === 'Generated').map((n) => n.rel)))
   /** Notes opened in this folder, newest first, for the empty pane. */
   let recentList = $state<string[]>([])
   $effect(() => {
@@ -782,6 +820,11 @@
         if (!alreadyHandled) saveSignal += 1
         return
       }
+      if (shortcut === 'chat') {
+        event.preventDefault()
+        setChatOpen(!chatOpen)
+        return
+      }
       if (shortcut === 'close-drawer') {
         // One press, one thing dismissed, topmost first — the order lives in `escapeAction`, where it is tested.
         // Closing a note while a menu still covers the vault reads as throwing work away to hide an overlay.
@@ -909,6 +952,9 @@
         return
       case 'toggle-sidebar':
         toggleSidebar()
+        return
+      case 'chat':
+        setChatOpen(true)
         return
       case 'open-folder':
         void pickFolder()
@@ -1622,7 +1668,12 @@
   onclick={() => (menu = null)}
 />
 
-<main class="window" class:dragging={draggingSide} class:no-side={sidebarHidden} style="--side: {sidePx}px">
+<main
+  class="window"
+  class:dragging={draggingSide || draggingChat}
+  class:no-side={sidebarHidden}
+  style="--side: {sidePx}px; --chat: {chatOpen ? chatPx : 0}px"
+>
   {#if !sidebarHidden}
     <Sidebar
       {vaultName}
@@ -1714,6 +1765,8 @@
       onmove={() => runAction('move', selected)}
       ontrash={() => runAction('delete', selected)}
       onclose={closeNote}
+      {chatOpen}
+      onchat={() => setChatOpen(!chatOpen)}
       bind:menuOpen={noteMenuOpen}
     />
 
@@ -1972,19 +2025,63 @@
       onClose={() => (showVersions = false)}
     />
   {/if}
+  {#if chatOpen}
+    <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+    <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+    <div
+      class="chat-splitter"
+      role="separator"
+      aria-orientation="vertical"
+      aria-label="Chat width"
+      tabindex="-1"
+      title="Drag to resize the chat"
+      data-testid="chat-splitter"
+      onpointerdown={startChatDrag}
+      onpointermove={moveChatDrag}
+      onpointerup={endChatDrag}
+      onpointercancel={endChatDrag}
+    ></div>
+    <ChatPanel
+      bind:this={chatPanel}
+      folderName={listing ? basename(listing.vault) : null}
+      notes={notePaths}
+      mode={searchMode}
+      onopennote={(rel) => void openNote(rel)}
+      onsettings={() => void openSettings('chat')}
+      onclose={() => setChatOpen(false)}
+      onleave={() => (document.querySelector('.cm-content') as HTMLElement | null)?.focus()}
+    />
+  {/if}
+
 </main>
 
 <style>
   .window {
     display: grid;
     /* Sidebar, the handle over its border, the page. The handle is a real element, so it has a track of its own. */
-    grid-template-columns: var(--side, 248px) 0 1fr;
+    grid-template-columns: var(--side, 248px) 0 1fr 0 var(--chat, 0px);
     /* Row 1 reads and writes; row 2 is the diagnostics drawer, spanning every column when it is open. */
     grid-template-rows: 1fr auto;
     height: 100vh;
   }
   .window.no-side {
-    grid-template-columns: 0 0 1fr;
+    grid-template-columns: 0 0 1fr 0 var(--chat, 0px);
+  }
+  .window > :global(.chat) {
+    grid-column: 5;
+    grid-row: 1;
+  }
+  .chat-splitter {
+    grid-column: 4;
+    grid-row: 1;
+    width: 6px;
+    margin-inline-start: -3px;
+    z-index: 6;
+    cursor: ew-resize;
+    touch-action: none;
+  }
+  .chat-splitter:hover {
+    background: var(--accent-soft);
   }
   .window > :global(.side) {
     grid-column: 1;
@@ -2043,7 +2140,8 @@
   }
   .toasts {
     position: fixed;
-    right: 16px;
+    /* Left of the chat when it is open, so a notification never sits over its input. */
+    right: calc(var(--chat, 0px) + 16px);
     bottom: 16px;
     z-index: 35;
     display: flex;

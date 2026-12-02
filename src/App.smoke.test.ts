@@ -206,6 +206,26 @@ const noLog = vi.hoisted(() => ({ current: false }))
 /** The window's event listeners, so a test can be the backend: fire `ingest://event` and watch what the tree
  *  does about it. */
 const handlers = vi.hoisted(() => new Map<string, (payload: unknown) => void>())
+/** The chat service, as core would answer it: its settings, whether this folder allowed the server, and what a send
+ *  does. `hold` keeps an answer running until Stop, the way a slow model does. */
+const chatStub = vi.hoisted(() => {
+  const unset = { baseUrl: '', model: '', useTools: true, notesPerSearch: 8, rerankBaseUrl: '', rerankModel: '' }
+  return {
+    unset,
+    status: { settings: { ...unset }, chatTokenSaved: false, rerankTokenSaved: false, ready: false, secretError: null as string | null },
+    allowed: false,
+    hold: false,
+    fail: null as { kind: string; message: string } | null,
+    release: null as (() => void) | null,
+    sent: [] as Record<string, unknown>[],
+    allowedHosts: [] as unknown[],
+    saved: [] as Record<string, unknown>[],
+    tokens: [] as Record<string, unknown>[],
+    tests: [] as Record<string, unknown>[],
+    stops: 0,
+    resets: 0,
+  }
+})
 /** What core says about versions. `null` answers like a core without the command (rejects), so every older test runs
  *  exactly as before; the history tests set a status, and record what the window asked to restore. */
 const historyStub = vi.hoisted(() => ({
@@ -592,6 +612,53 @@ vi.mock('@tauri-apps/api/core', () => ({
         return todayStub.refuse
           ? Promise.reject({ kind: 'changedOnDisk', message: 'line 6 of daily/x.md no longer says "Send offer"' })
           : Promise.resolve({ hash: 'h', mtimeMs: 1 })
+      case 'chat_status':
+        return Promise.resolve(structuredClone(chatStub.status))
+      case 'chat_save_settings': {
+        const settings = (args as { settings: typeof chatStub.unset }).settings
+        chatStub.saved.push(settings)
+        chatStub.status = { ...chatStub.status, settings: { ...settings }, ready: Boolean(settings.baseUrl && settings.model) }
+        return Promise.resolve(structuredClone(chatStub.status))
+      }
+      case 'chat_set_token':
+        chatStub.tokens.push({ ...args })
+        chatStub.status = { ...chatStub.status, chatTokenSaved: Boolean((args as { token: string | null }).token) }
+        return Promise.resolve(structuredClone(chatStub.status))
+      case 'chat_test':
+        chatStub.tests.push({ ...args })
+        return Promise.resolve(['gemma3', 'qwen3'])
+      case 'chat_allow':
+        chatStub.allowedHosts.push((args as { hosts: unknown }).hosts)
+        chatStub.allowed = true
+        return Promise.resolve()
+      case 'chat_send': {
+        chatStub.sent.push({ ...args })
+        if (!chatStub.allowed) {
+          return Promise.reject({
+            kind: 'consentNeeded',
+            message: 'Allow note text from this folder to go to the chat server first.',
+            hosts: [{ host: 'localhost:1234', place: 'thisComputer', role: 'chat' }],
+          })
+        }
+        if (chatStub.fail) return Promise.reject(chatStub.fail)
+        const emit = handlers.get('chat://event')
+        emit?.({ type: 'step', text: 'searched “inbox” · 1 note' })
+        emit?.({ type: 'text', text: 'It is in ' })
+        if (chatStub.hold) {
+          return new Promise((_, reject) => {
+            chatStub.release = () => reject({ kind: 'stopped', message: 'Stopped.' })
+          })
+        }
+        emit?.({ type: 'text', text: '`inbox.md`.' })
+        return Promise.resolve({ text: 'It is in `inbox.md`.', used: ['inbox.md'], toolsRefused: false })
+      }
+      case 'chat_stop':
+        chatStub.stops += 1
+        chatStub.release?.()
+        return Promise.resolve(true)
+      case 'chat_reset':
+        chatStub.resets += 1
+        return Promise.resolve()
       default:
         return Promise.reject(new Error(`the window asked for a command nobody stubbed: ${cmd}`))
     }
@@ -873,6 +940,18 @@ describe('the window mounts', () => {
     handlers.clear()
     historyStub.status = null
     historyStub.restored.length = 0
+    chatStub.status = { settings: { ...chatStub.unset }, chatTokenSaved: false, rerankTokenSaved: false, ready: false, secretError: null }
+    chatStub.allowed = false
+    chatStub.hold = false
+    chatStub.fail = null
+    chatStub.release = null
+    chatStub.sent.length = 0
+    chatStub.allowedHosts.length = 0
+    chatStub.saved.length = 0
+    chatStub.tokens.length = 0
+    chatStub.tests.length = 0
+    chatStub.stops = 0
+    chatStub.resets = 0
     // The window asks the desktop for its colour scheme; jsdom has no `matchMedia`, so an unstubbed call is an
     // unhandled error after the test finished — which Vitest counts as a failed run over passing tests.
     media.reset()
@@ -4069,6 +4148,196 @@ describe('the window mounts', () => {
     unmount(first.app)
     await start()
     expect(corner()).toBe('Words only')
+  })
+
+  describe('the chat', () => {
+    const q = (id: string) => document.querySelector(`[data-testid="${id}"]`) as HTMLElement | null
+    const ctrlL = () => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'l', ctrlKey: true, bubbles: true, cancelable: true }))
+      mounted?.flush()
+    }
+    const ready = () => {
+      chatStub.status = {
+        ...chatStub.status,
+        settings: { ...chatStub.unset, baseUrl: 'http://localhost:1234/v1', model: 'qwen3' },
+        ready: true,
+      }
+    }
+    async function openVaultWithChat() {
+      scenario.current = 'vault'
+      await start()
+      await vi.waitFor(() => expect(document.querySelector('.tree')).not.toBeNull(), { timeout: 2000 })
+      ctrlL()
+      await vi.waitFor(() => expect(q('chat-panel')).not.toBeNull())
+    }
+    async function ask(question: string) {
+      const input = (await vi.waitFor(() => {
+        const box = q('chat-input') as HTMLTextAreaElement
+        expect(box.disabled).toBe(false)
+        return box
+      })) as HTMLTextAreaElement
+      input.value = question
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+      mounted?.flush()
+    }
+
+    it('opens with Ctrl+L or the top-bar button, closes the same way, and remembers', async () => {
+      await openVaultWithChat()
+      expect(q('toggle-chat')?.getAttribute('aria-pressed')).toBe('true')
+      expect(localStorage.getItem('jott.chatOpen')).toBe('1')
+      ctrlL()
+      expect(q('chat-panel')).toBeNull()
+      q('toggle-chat')!.click()
+      mounted?.flush()
+      expect(q('chat-panel')).not.toBeNull()
+      expect(commands).not.toContain('chat_send')
+    })
+
+    it('sends a person with no server set up to the chat settings', async () => {
+      await openVaultWithChat()
+      const setup = await vi.waitFor(() => {
+        const card = q('chat-setup')
+        expect(card).not.toBeNull()
+        return card!
+      })
+      expect((q('chat-input') as HTMLTextAreaElement).disabled).toBe(true)
+      ;(setup.querySelector('button') as HTMLButtonElement).click()
+      await vi.waitFor(() => expect(q('settings-chat')).not.toBeNull())
+    })
+
+    it('asks before any note text leaves, then streams the answer with the notes it used', async () => {
+      ready()
+      await openVaultWithChat()
+      await ask('Where is my inbox?')
+
+      const consent = await vi.waitFor(() => {
+        const card = q('chat-consent')
+        expect(card).not.toBeNull()
+        return card!
+      })
+      expect(consent.textContent).toContain('localhost:1234 (on this computer)')
+      expect(document.querySelectorAll('[data-testid="chat-entry"]')).toHaveLength(0)
+
+      q('chat-allow')!.click()
+      await vi.waitFor(() => expect(q('chat-used')).not.toBeNull())
+      expect(chatStub.allowedHosts).toEqual([['localhost:1234']])
+      expect(chatStub.sent.at(-1)).toEqual({ question: 'Where is my inbox?', mode: 'hybrid' })
+      const answer = document.querySelector('[data-role="assistant"]') as HTMLElement
+      expect(answer.dataset.state).toBe('done')
+      expect(answer.textContent).toContain('It is in inbox.md.')
+      expect(q('chat-steps')?.textContent).toContain('searched “inbox” · 1 note')
+
+      const inline = answer.querySelector('.md [data-testid="chat-link"]') as HTMLButtonElement
+      expect(inline.dataset.rel).toBe('inbox.md')
+      inline.click()
+      await vi.waitFor(() => expect(commands).toContain('read_note'))
+      await vi.waitFor(() => expect(q('note-name')?.textContent).toContain('inbox'))
+    })
+
+    it('puts the question back when the folder is not allowed yet', async () => {
+      ready()
+      await openVaultWithChat()
+      await ask('Not yet')
+      await vi.waitFor(() => expect(q('chat-consent')).not.toBeNull())
+      q('chat-deny')!.click()
+      mounted?.flush()
+      expect(q('chat-consent')).toBeNull()
+      expect((q('chat-input') as HTMLTextAreaElement).value).toBe('Not yet')
+      expect(chatStub.allowedHosts).toEqual([])
+    })
+
+    it('stops an answer that is still being written', async () => {
+      ready()
+      chatStub.allowed = true
+      chatStub.hold = true
+      await openVaultWithChat()
+      await ask('Slow one')
+      const stop = await vi.waitFor(() => {
+        const button = q('chat-stop')
+        expect(button).not.toBeNull()
+        return button!
+      })
+      stop.click()
+      await vi.waitFor(() => expect((document.querySelector('[data-role="assistant"]') as HTMLElement).dataset.state).toBe('stopped'))
+      expect(chatStub.stops).toBe(1)
+      expect(q('chat-send')).not.toBeNull()
+    })
+
+    it('says why an answer failed and what to do about it', async () => {
+      ready()
+      chatStub.allowed = true
+      chatStub.fail = { kind: 'unauthorized', message: 'The server refused the token' }
+      await openVaultWithChat()
+      await ask('Hello?')
+      await vi.waitFor(() => expect(q('chat-error')?.textContent).toBe('The server refused the token. Check the token in Settings → Chat.'))
+    })
+
+    it('starts over on New chat', async () => {
+      ready()
+      chatStub.allowed = true
+      await openVaultWithChat()
+      await ask('One')
+      await vi.waitFor(() => expect(document.querySelectorAll('[data-testid="chat-entry"]')).toHaveLength(2))
+      q('chat-new')!.click()
+      await vi.waitFor(() => expect(document.querySelectorAll('[data-testid="chat-entry"]')).toHaveLength(0))
+      expect(chatStub.resets).toBe(1)
+    })
+
+    it('Escape in the chat leaves the note open', async () => {
+      ready()
+      await openVaultWithChat()
+      ;(document.querySelector('.tree button') as HTMLButtonElement | null)?.click()
+      await vi.waitFor(() => expect(q('note-name')).not.toBeNull())
+      const input = q('chat-input') as HTMLTextAreaElement
+      input.focus()
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+      mounted?.flush()
+      expect(q('note-name')).not.toBeNull()
+      expect(q('chat-panel')).not.toBeNull()
+    })
+
+    it('offers itself in the palette', async () => {
+      scenario.current = 'vault'
+      await start()
+      await vi.waitFor(() => expect(document.querySelector('.tree')).not.toBeNull(), { timeout: 2000 })
+      runCommand('chat')
+      await vi.waitFor(() => expect(q('chat-panel')).not.toBeNull())
+    })
+
+    it('saves the server in Settings, keeps the token out of the window, and tests the connection', async () => {
+      scenario.current = 'vault'
+      await start()
+      await vi.waitFor(() => expect(document.querySelector('.tree')).not.toBeNull(), { timeout: 2000 })
+      runCommand('settings')
+      const section = await vi.waitFor(() => {
+        const found = q('settings-chat')
+        expect(found?.querySelector('[data-testid="chat-base-url"]')).not.toBeNull()
+        return found!
+      })
+      const type = (id: string, value: string) => {
+        const field = section.querySelector(`[data-testid="${id}"]`) as HTMLInputElement
+        field.value = value
+        field.dispatchEvent(new Event('input', { bubbles: true }))
+      }
+      type('chat-base-url', 'http://localhost:1234/v1')
+      type('chat-token', 'sk-local')
+      mounted?.flush()
+
+      ;(section.querySelector('[data-testid="chat-test"]') as HTMLButtonElement).click()
+      await vi.waitFor(() => expect(section.querySelector('[data-testid="chat-test-result"]')?.textContent).toContain('2 models'))
+      expect(chatStub.tests[0]).toEqual({ slot: 'chat', base: 'http://localhost:1234/v1', model: '', token: 'sk-local' })
+
+      type('chat-model', 'qwen3')
+      mounted?.flush()
+      ;(section.querySelector('[data-testid="chat-save"]') as HTMLButtonElement).click()
+      await vi.waitFor(() => expect(section.querySelector('[data-testid="chat-saved"]')).not.toBeNull())
+      expect(chatStub.saved[0]).toMatchObject({ baseUrl: 'http://localhost:1234/v1', model: 'qwen3', useTools: true })
+      expect(chatStub.tokens).toEqual([{ slot: 'chat', token: 'sk-local' }])
+      expect((section.querySelector('[data-testid="chat-token"]') as HTMLInputElement).value).toBe('')
+      expect(section.querySelector('[data-testid="chat-token-saved"]')?.textContent).toBe('A token is saved.')
+      expect(document.body.innerHTML).not.toContain('sk-local')
+    })
   })
 
 })
