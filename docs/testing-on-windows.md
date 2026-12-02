@@ -1057,6 +1057,35 @@ Design: [`docs/superpowers/specs/2026-12-01-issue-34-writing-and-feedback-design
 10. **The white stripe:** if you still see it, take a screenshot and note the window size and display scaling
     (Settings → System → Display → Scale).
 
+## 2b-zm. Since 0.1.0: the reworked window
+
+Design: [`docs/superpowers/specs/2026-12-02-ui-rework-design.md`](superpowers/specs/2026-12-02-ui-rework-design.md).
+
+1. **First look.** Open your vault. Check that the sidebar shows the folder name, +, folder-plus, the hide button, the
+   search field, the tree and one status line at the bottom. Check that nothing else sits around the note, and that the
+   Segoe UI Variable font renders crisply at your display scaling.
+2. **Sidebar.** Ctrl+\ hides it and the note gets the width. Ctrl+\ again, or the button at the top left of the
+   note, brings it back. Close and reopen Jott: it stays as you left it. Drag the divider: the sidebar resizes and
+   remembers its width.
+3. **Palette.** Press Ctrl+P and type a few letters quickly: every letter must stay in the box. Notes whose names match
+   appear at once, and search hits follow. Use ↑ ↓ and Enter to open one. Press Ctrl+Shift+P, or type `>`: commands
+   appear, and *New note* runs. Esc closes the palette and leaves the note as it was.
+4. **Dialogs.** Ctrl+N: a dialog opens in the middle of the window with `Untitled` selected, and Enter creates the
+   note. F2 renames the note. In the ⋯ menu, *Move to…* moves it and *Move to trash* asks first. Esc cancels each
+   dialog.
+5. **Status.** While a pass runs, the status line shows np's progress and a thin bar moves above it. Click the status
+   line: the popover opens. Esc closes it. Then check *Index now*.
+6. **Notifications.** In a fresh folder, the embeddings or download questions appear bottom-right and stay until you
+   answer. A plain notice closes by itself after a few seconds.
+7. **Selection bubble.** Select a word with the mouse: the bubble appears just above it. **B** makes the word bold
+   and the selection stays. Click elsewhere and the bubble goes. Try it on the first line of a note, where the bubble
+   must not be cut off at the top.
+8. **Nothing open.** Ctrl+W closes the note, and the recent notes are listed. Click one to open it.
+9. **Settings.** Press Ctrl+, and click each section in the list. *About* shows the version as 0.1.0.
+10. **Daily note.** Ctrl+T and Ctrl+Shift+T do nothing, and no Today page appears at start. Notes in `daily/` open
+    like any other note.
+11. **Dark mode.** Switch Windows to dark mode and repeat 1, 3 and 7 to look for unreadable text or white flashes.
+
 ## 4. The question only Windows can answer: write-lock contention
 
 np takes a lock on the workspace while it indexes, and on Windows that lock is a file others cannot open.
