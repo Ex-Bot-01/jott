@@ -1,0 +1,324 @@
+//! One chat turn end to end against a fake model server and a folder held in memory: which tools are offered, what
+//! the model is handed back, when the loop stops, and what happens when a server cannot call tools.
+
+mod llm_fake;
+
+use jott_core::chat::{self, tools, ChatEvent, ChatSettings, Found, Hit, Notes, Remote};
+use jott_core::llm::{Endpoint, LlmClient, LlmError, Role};
+use llm_fake::{fake, json_answer, sse_answer};
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
+use std::sync::Mutex;
+
+/// A folder of notes in memory. Search matches a note when its text contains the query, case aside.
+struct MemNotes {
+    notes: BTreeMap<String, String>,
+    searches: Mutex<Vec<(String, u8, bool)>>,
+}
+
+impl MemNotes {
+    fn new(notes: &[(&str, &str)]) -> Self {
+        Self { notes: notes.iter().map(|(p, t)| (p.to_string(), t.to_string())).collect(), searches: Mutex::new(Vec::new()) }
+    }
+}
+
+impl Notes for MemNotes {
+    async fn search(&self, query: &str, limit: u8, rerank: bool) -> Result<Found, String> {
+        self.searches.lock().unwrap().push((query.to_string(), limit, rerank));
+        let q = query.to_lowercase();
+        let hits = self
+            .notes
+            .iter()
+            .filter(|(_, text)| q.split_whitespace().any(|w| text.to_lowercase().contains(w)))
+            .take(limit as usize)
+            .map(|(path, text)| Hit { path: path.clone(), snippet: Some(text.chars().take(30).collect()), score: 0.5 })
+            .collect();
+        Ok(Found { hits, reranked: rerank })
+    }
+    fn read(&self, rel: &str) -> Result<String, String> {
+        self.notes.get(rel).cloned().ok_or_else(|| format!("{rel} is not a note in this folder"))
+    }
+    fn list(&self) -> Result<Vec<(String, bool)>, String> {
+        let mut out: Vec<(String, bool)> = Vec::new();
+        for path in self.notes.keys() {
+            if let Some((folder, _)) = path.rsplit_once('/') {
+                if !out.iter().any(|(p, _)| p == folder) {
+                    out.push((folder.to_string(), true));
+                }
+            }
+            out.push((path.clone(), false));
+        }
+        Ok(out)
+    }
+    fn name(&self) -> String {
+        "Birds".to_string()
+    }
+}
+
+fn folder() -> MemNotes {
+    MemNotes::new(&[
+        ("kestrel.md", "The kestrel sat on the gatepost."),
+        ("field-log/2026-11-14.md", "---\ntags: [walk]\n---\nWind from the east. Two buzzards over the plantation."),
+        ("field-log/2026-11-15.md", "Frost. No kestrel."),
+    ])
+}
+
+fn remote(base: &str) -> Remote {
+    Remote { client: LlmClient::new(), chat: Endpoint::new(base, "qwen3").unwrap(), chat_token: None, rerank: None }
+}
+
+fn call(id: &str, name: &str, args: Value) -> String {
+    json!({"choices":[{"delta":{"tool_calls":[{"index":0,"id":id,"type":"function","function":{"name":name,"arguments":args.to_string()}}]},"finish_reason":"tool_calls"}]}).to_string()
+}
+
+fn text(words: &str) -> String {
+    json!({"choices":[{"delta":{"content":words},"finish_reason":"stop"}]}).to_string()
+}
+
+fn tool_names(body: &Value) -> Vec<String> {
+    body["tools"].as_array().map(|t| t.iter().map(|t| t["function"]["name"].as_str().unwrap().to_string()).collect()).unwrap_or_default()
+}
+
+#[tokio::test]
+async fn the_model_searches_reads_and_answers_and_the_conversation_keeps_every_step() {
+    let (base, mut seen) = fake(vec![
+        sse_answer(&[&call("c1", "search_notes", json!({"query": "buzzards"}))]),
+        sse_answer(&[&call("c2", "read_note", json!({"path": "field-log/2026-11-14.md"}))]),
+        sse_answer(&[&text("Two buzzards, on 14 November (`field-log/2026-11-14.md`).")]),
+    ])
+    .await;
+    let notes = folder();
+    let mut history = Vec::new();
+    let mut events = Vec::new();
+    let outcome = chat::run_turn(&notes, &remote(&base), &ChatSettings::default(), &mut history, "When did I see buzzards?", |e| events.push(e))
+        .await
+        .unwrap();
+
+    assert_eq!(outcome.used, vec!["field-log/2026-11-14.md"]);
+    assert!(!outcome.tools_refused);
+    assert_eq!(
+        events,
+        vec![
+            ChatEvent::Step("searched \u{201c}buzzards\u{201d} · 1 note".into()),
+            ChatEvent::Step("read field-log/2026-11-14.md".into()),
+            ChatEvent::Text("Two buzzards, on 14 November (`field-log/2026-11-14.md`).".into()),
+        ]
+    );
+    let roles: Vec<Role> = history.iter().map(|m| m.role).collect();
+    assert_eq!(roles, [Role::System, Role::User, Role::Assistant, Role::Tool, Role::Assistant, Role::Tool, Role::Assistant]);
+    assert!(history[0].content.as_deref().unwrap().contains("\u{201c}Birds\u{201d}"), "the prompt names the folder");
+    assert_eq!(notes.searches.lock().unwrap()[0], ("buzzards".to_string(), 8, false), "the default limit, and no rerank np cannot do");
+
+    let first = seen.recv().await.unwrap().json();
+    assert_eq!(tool_names(&first), ["search_notes", "read_note", "list_folder"], "no rerank tool without a rerank endpoint");
+    assert!(first["tools"][0]["function"]["parameters"]["properties"].get("rerank").is_none());
+
+    let second = seen.recv().await.unwrap().json();
+    let tool_reply = &second["messages"][3];
+    assert_eq!(tool_reply["role"], "tool");
+    assert_eq!(tool_reply["tool_call_id"], "c1");
+    let hits: Value = serde_json::from_str(tool_reply["content"].as_str().unwrap()).unwrap();
+    assert_eq!(hits["hits"][0]["path"], "field-log/2026-11-14.md");
+
+    let third = seen.recv().await.unwrap().json();
+    let read: Value = serde_json::from_str(third["messages"][5]["content"].as_str().unwrap()).unwrap();
+    assert!(read["text"].as_str().unwrap().contains("Two buzzards"));
+}
+
+#[tokio::test]
+async fn a_second_turn_carries_the_first_and_a_failed_turn_leaves_the_conversation_alone() {
+    let (base, mut seen) = fake(vec![
+        sse_answer(&[&text("Hello.")]),
+        json_answer("401 Unauthorized", r#"{"error":{"message":"bad key"}}"#),
+        sse_answer(&[&text("Still here.")]),
+    ])
+    .await;
+    let notes = folder();
+    let remote = remote(&base);
+    let settings = ChatSettings::default();
+    let mut history = Vec::new();
+    chat::run_turn(&notes, &remote, &settings, &mut history, "Hi", |_| {}).await.unwrap();
+    assert_eq!(history.len(), 3);
+
+    let failed = chat::run_turn(&notes, &remote, &settings, &mut history, "Again", |_| {}).await;
+    assert_eq!(failed, Err(LlmError::Unauthorized));
+    assert_eq!(history.len(), 3, "the failed question is not left dangling");
+
+    chat::run_turn(&notes, &remote, &settings, &mut history, "Are you there?", |_| {}).await.unwrap();
+    let _ = seen.recv().await;
+    let _ = seen.recv().await;
+    let third = seen.recv().await.unwrap().json();
+    let sent: Vec<&str> = third["messages"].as_array().unwrap().iter().map(|m| m["content"].as_str().unwrap_or("")).collect();
+    assert_eq!(&sent[1..], ["Hi", "Hello.", "Are you there?"]);
+}
+
+#[tokio::test]
+async fn a_bad_call_is_answered_to_the_model_rather_than_failing_the_turn() {
+    let (base, mut seen) = fake(vec![
+        sse_answer(&[&call("c1", "read_note", json!({"path": "../secrets.txt"}))]),
+        sse_answer(&[&call("c2", "delete_note", json!({"path": "kestrel.md"}))]),
+        sse_answer(&[&text("I could not read that.")]),
+    ])
+    .await;
+    let mut events = Vec::new();
+    let outcome =
+        chat::run_turn(&folder(), &remote(&base), &ChatSettings::default(), &mut Vec::new(), "Read it", |e| events.push(e)).await.unwrap();
+    assert!(outcome.used.is_empty());
+    let _ = seen.recv().await;
+    let second = seen.recv().await.unwrap().json();
+    assert!(second["messages"][3]["content"].as_str().unwrap().contains("not a note in this folder"));
+    let third = seen.recv().await.unwrap().json();
+    assert!(third["messages"][5]["content"].as_str().unwrap().contains("no such tool"));
+    assert!(matches!(&events[1], ChatEvent::Step(s) if s.starts_with("delete_note failed")));
+}
+
+#[tokio::test]
+async fn after_the_round_limit_the_model_must_answer_without_tools() {
+    let (base, mut seen) = fake(vec![
+        sse_answer(&[&call("c1", "search_notes", json!({"query": "kestrel"}))]),
+        sse_answer(&[&call("c2", "search_notes", json!({"query": "kestrel again"}))]),
+        sse_answer(&[&text("Here is what I found.")]),
+    ])
+    .await;
+    let settings = ChatSettings { max_rounds: 2, ..ChatSettings::default() };
+    let mut events = Vec::new();
+    let outcome = chat::run_turn(&folder(), &remote(&base), &settings, &mut Vec::new(), "kestrel?", |e| events.push(e)).await.unwrap();
+    assert_eq!(outcome.text, "Here is what I found.");
+    assert!(events.iter().any(|e| matches!(e, ChatEvent::Notice(n) if n.contains("which is the limit"))));
+    let _ = seen.recv().await;
+    assert!(seen.recv().await.unwrap().json().get("tools").is_some());
+    assert!(seen.recv().await.unwrap().json().get("tools").is_none(), "the last ask offers no tools");
+}
+
+#[tokio::test]
+async fn a_server_without_tool_calling_gets_the_best_notes_in_the_message_instead() {
+    let (base, mut seen) = fake(vec![
+        json_answer("400 Bad Request", r#"{"error":{"message":"gemma2 does not support tools"}}"#),
+        sse_answer(&[&text("Two buzzards (`field-log/2026-11-14.md`).")]),
+    ])
+    .await;
+    let mut history = Vec::new();
+    let mut events = Vec::new();
+    let outcome =
+        chat::run_turn(&folder(), &remote(&base), &ChatSettings::default(), &mut history, "buzzards", |e| events.push(e)).await.unwrap();
+
+    assert!(outcome.tools_refused);
+    assert_eq!(outcome.used, vec!["field-log/2026-11-14.md"]);
+    assert!(matches!(&events[0], ChatEvent::Notice(n) if n.contains("cannot call tools")));
+    let roles: Vec<Role> = history.iter().map(|m| m.role).collect();
+    assert_eq!(roles, [Role::System, Role::User, Role::Assistant], "the refused attempt is not in the conversation");
+
+    let _ = seen.recv().await;
+    let retry = seen.recv().await.unwrap().json();
+    assert!(retry.get("tools").is_none());
+    let message = retry["messages"][1]["content"].as_str().unwrap();
+    assert!(message.contains("### `field-log/2026-11-14.md`") && message.contains("Two buzzards"), "{message}");
+    assert!(message.ends_with("Question: buzzards"));
+}
+
+#[tokio::test]
+async fn with_tools_off_the_turn_searches_first_without_asking() {
+    let (base, mut seen) = fake(vec![sse_answer(&[&text("Nothing about owls.")])]).await;
+    let settings = ChatSettings { use_tools: false, ..ChatSettings::default() };
+    let outcome = chat::run_turn(&folder(), &remote(&base), &settings, &mut Vec::new(), "owls", |_| {}).await.unwrap();
+    assert!(!outcome.tools_refused);
+    let body = seen.recv().await.unwrap().json();
+    assert!(body.get("tools").is_none());
+    assert!(body["messages"][1]["content"].as_str().unwrap().starts_with("No notes matched"));
+}
+
+#[tokio::test]
+async fn the_rerank_option_and_tool_are_offered_only_when_they_can_work() {
+    let base = "http://127.0.0.1:9/v1";
+    let plain = tools::specs(&ChatSettings::default(), &remote(base));
+    assert_eq!(plain.iter().map(|s| s.name).collect::<Vec<_>>(), ["search_notes", "read_note", "list_folder"]);
+
+    let local = tools::specs(&ChatSettings { local_rerank: true, ..ChatSettings::default() }, &remote(base));
+    assert!(local[0].parameters["properties"].get("rerank").is_some());
+
+    let mut with_endpoint = remote(base);
+    with_endpoint.rerank = Some((Endpoint::new(base, "bge").unwrap(), None));
+    assert_eq!(tools::specs(&ChatSettings::default(), &with_endpoint).last().unwrap().name, "rerank_notes");
+}
+
+#[tokio::test]
+async fn rerank_notes_sends_each_notes_title_and_body_and_hands_back_the_order() {
+    let (rerank_base, mut rerank_seen) =
+        fake(vec![json_answer("200 OK", r#"{"results":[{"index":1,"relevance_score":0.9},{"index":0,"relevance_score":0.2}]}"#)]).await;
+    let (chat_base, mut chat_seen) = fake(vec![
+        sse_answer(&[&call(
+            "c1",
+            "rerank_notes",
+            json!({"query": "buzzards", "paths": ["kestrel.md", "field-log/2026-11-14.md", "kestrel.md", "nope.md"]}),
+        )]),
+        sse_answer(&[&text("Done.")]),
+    ])
+    .await;
+    let mut remote = remote(&chat_base);
+    remote.rerank = Some((Endpoint::new(&rerank_base, "bge-reranker-v2-m3").unwrap(), Some("rt".into())));
+    let mut events = Vec::new();
+    chat::run_turn(&folder(), &remote, &ChatSettings::default(), &mut Vec::new(), "rank them", |e| events.push(e)).await.unwrap();
+
+    let sent = rerank_seen.recv().await.unwrap();
+    assert_eq!(sent.header("authorization"), Some("Bearer rt"));
+    let body = sent.json();
+    assert_eq!(
+        body["documents"],
+        json!(["kestrel\nThe kestrel sat on the gatepost.", "2026-11-14\nWind from the east. Two buzzards over the plantation."]),
+        "once each, unreadable paths left out, front matter dropped"
+    );
+
+    let _ = chat_seen.recv().await;
+    let second = chat_seen.recv().await.unwrap().json();
+    let result: Value = serde_json::from_str(second["messages"][3]["content"].as_str().unwrap()).unwrap();
+    assert_eq!(result["ranked"][0]["path"], "field-log/2026-11-14.md");
+    assert_eq!(result["ranked"][1]["path"], "kestrel.md");
+    assert_eq!(result["unreadable"], json!(["nope.md"]));
+    assert_eq!(events[0], ChatEvent::Step("ranked 2 notes for \u{201c}buzzards\u{201d}".into()));
+}
+
+#[tokio::test]
+async fn a_rerank_endpoint_that_fails_still_lets_the_model_carry_on() {
+    let (rerank_base, _r) = fake(vec![json_answer("500 Internal Server Error", r#"{"error":{"message":"model not loaded"}}"#)]).await;
+    let (chat_base, mut chat_seen) = fake(vec![
+        sse_answer(&[&call("c1", "rerank_notes", json!({"query": "q", "paths": ["kestrel.md"]}))]),
+        sse_answer(&[&text("Without ranking, then.")]),
+    ])
+    .await;
+    let mut remote = remote(&chat_base);
+    remote.rerank = Some((Endpoint::new(&rerank_base, "bge").unwrap(), None));
+    let outcome = chat::run_turn(&folder(), &remote, &ChatSettings::default(), &mut Vec::new(), "q", |_| {}).await.unwrap();
+    assert_eq!(outcome.text, "Without ranking, then.");
+    let _ = chat_seen.recv().await;
+    let result: Value =
+        serde_json::from_str(chat_seen.recv().await.unwrap().json()["messages"][3]["content"].as_str().unwrap()).unwrap();
+    assert!(result["error"].as_str().unwrap().contains("model not loaded"));
+    assert_eq!(result["paths"], json!(["kestrel.md"]));
+}
+
+#[tokio::test]
+async fn list_folder_shows_one_level_and_says_when_a_folder_is_not_there() {
+    let notes = folder();
+    let remote = remote("http://127.0.0.1:9/v1");
+    let settings = ChatSettings::default();
+    let top = tools::run(&notes, &remote, &settings, "list_folder", "{}").await;
+    let top: Value = serde_json::from_str(&top.result).unwrap();
+    let paths: Vec<&str> = top["entries"].as_array().unwrap().iter().map(|e| e["path"].as_str().unwrap()).collect();
+    assert_eq!(paths, ["field-log", "kestrel.md"]);
+
+    let inside = tools::run(&notes, &remote, &settings, "list_folder", r#"{"path":"field-log/"}"#).await;
+    assert!(inside.summary.contains("2 entries"));
+    let missing = tools::run(&notes, &remote, &settings, "list_folder", r#"{"path":"owls"}"#).await;
+    assert!(missing.result.contains("there is no folder owls"));
+}
+
+#[tokio::test]
+async fn a_long_note_is_cut_and_says_so() {
+    let long = "a".repeat(50);
+    let notes = MemNotes::new(&[("long.md", long.as_str())]);
+    let settings = ChatSettings { read_cap: 10, ..ChatSettings::default() };
+    let ran = tools::run(&notes, &remote("http://127.0.0.1:9/v1"), &settings, "read_note", r#"{"path":"long.md"}"#).await;
+    let result: Value = serde_json::from_str(&ran.result).unwrap();
+    assert_eq!(result["text"].as_str().unwrap().len(), 10);
+    assert_eq!(result["truncated"], true);
+}
