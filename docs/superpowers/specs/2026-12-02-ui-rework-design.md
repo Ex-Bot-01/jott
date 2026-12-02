@@ -234,3 +234,25 @@ section for the device check, since this has to be tried on the laptop before it
 5. **Recent notes replace the start page.** Recent is kept by the window in local storage, per vault, and nothing is
    written into the vault.
 6. **The daily-loop code stays in core, unused by the window**, rather than being deleted.
+
+## Where the build differs from this design
+
+What shipped, where it is not what the sections above say:
+
+- **Progress bar.** The 2px bar runs along the top edge of the sidebar's status footer, above the status item that
+  names the work, rather than along the top of the editor. That way it is also visible when no note is open.
+- **Sidebar minimum.** The sidebar can be dragged down to 200px, so the narrower minimum suits the slimmer column.
+- **+ note and + folder show with no folder open.** The prompt that opens then says a folder is needed and offers to
+  choose one, which explains more than a missing button does.
+- **Name matches are not removed from the search hits.** A note can appear both under *Notes* (its name matched) and
+  under *In your notes* (its text matched). The two lists answer different questions, and removing one copy would hide
+  why the note matched.
+- **While np is busy or warning, the status item shows np's own words.** It does not swap them for a short summary,
+  because "indexing 40 of 212" says more than "Indexing".
+- **Scores are behind a *show the scores* toggle** in the palette footer, rather than inside the details line. The
+  details line holds only the rerank explanation and the order switch.
+- **Components.** The status item is a button in `Sidebar.svelte` whose words come from `statusItem.ts`. The toasts
+  are one `Toast.svelte` that `App.svelte` stacks, with the rules in `toasts.ts`. There is no separate
+  `StatusItem.svelte` or `Toasts.svelte`.
+- **Commits.** The window landed as one commit after the pure modules, not six. Moving the smoke tests over one
+  surface at a time would have left the suite red between steps.
