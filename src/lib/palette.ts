@@ -1,0 +1,141 @@
+/**
+ * The palette's decisions: what was typed (a search or a command), which notes match by name, and which commands
+ * exist right now. `Palette.svelte` only draws what these answer.
+ *
+ * Name matching runs on the tree listing the window already holds, so jumping to a note never waits on np and works
+ * without it. Searching inside notes is np's job and stays in `searchState.ts`.
+ */
+
+import type { NodeEntry } from './ipc'
+
+export type PaletteMode = 'search' | 'commands'
+
+/** A leading `>` means commands, as in every editor that has a palette. */
+export function parseQuery(raw: string): { mode: PaletteMode; text: string } {
+  const trimmed = raw.trimStart()
+  if (trimmed.startsWith('>')) return { mode: 'commands', text: trimmed.slice(1).trim() }
+  return { mode: 'search', text: raw.trim() }
+}
+
+/** How a note is named on screen: its file name without `.md`. Other suffixes stay, so a `.txt` or a `.png` is still
+ *  visibly not a note. */
+export function displayName(rel: string): string {
+  const base = rel.slice(rel.lastIndexOf('/') + 1)
+  return /\.md$/i.test(base) ? base.slice(0, -3) : base
+}
+
+/** The folder part of a path, without its trailing slash; empty at the vault root. */
+export function folderOf(rel: string): string {
+  const cut = rel.lastIndexOf('/')
+  return cut < 0 ? '' : rel.slice(0, cut)
+}
+
+export interface NameHit {
+  rel: string
+  name: string
+  folder: string
+}
+
+/** Notes whose name matches every word typed. A name that starts with the first word ranks first, then a word inside
+ *  the name that starts with it, then a match anywhere in the path; ties go to the most recently changed note. */
+export function matchNames(nodes: NodeEntry[], query: string, limit = 6): NameHit[] {
+  const words = query.toLowerCase().split(/\s+/).filter(Boolean)
+  if (words.length === 0) return []
+  const scored: { hit: NameHit; rank: number; mtime: number }[] = []
+  for (const node of nodes) {
+    if (node.kind !== 'Note' && node.kind !== 'Generated') continue
+    const name = displayName(node.rel)
+    const lowerName = name.toLowerCase()
+    const lowerPath = node.rel.toLowerCase()
+    if (!words.every((word) => lowerPath.includes(word))) continue
+    const first = words[0]
+    const rank = lowerName.startsWith(first)
+      ? 0
+      : lowerName.split(/[\s\-_.]+/).some((part) => part.startsWith(first))
+        ? 1
+        : lowerName.includes(first)
+          ? 2
+          : 3
+    scored.push({ hit: { rel: node.rel, name, folder: folderOf(node.rel) }, rank, mtime: node.mtimeMs ?? 0 })
+  }
+  scored.sort((a, b) => a.rank - b.rank || b.mtime - a.mtime || a.hit.rel.localeCompare(b.hit.rel))
+  return scored.slice(0, limit).map((entry) => entry.hit)
+}
+
+export type CommandId =
+  | 'new-note'
+  | 'new-folder'
+  | 'rename'
+  | 'move'
+  | 'delete'
+  | 'close'
+  | 'versions'
+  | 'toggle-sidebar'
+  | 'open-folder'
+  | 'settings'
+  | 'about'
+  | 'diagnostics'
+  | 'index-now'
+  | 'allow-embeddings'
+  | `recent:${string}`
+
+export interface Command {
+  id: CommandId
+  label: string
+  /** The shortcut, written the way the palette shows it. */
+  keys?: string
+}
+
+export interface CommandFacts {
+  vaultOpen: boolean
+  /** A note is open and it is the person's own, not np's catalogue. */
+  noteEditable: boolean
+  noteOpen: boolean
+  versionsOn: boolean
+  /** np could embed if asked: an offer or a consent question is on the table. */
+  canAllowEmbeddings: boolean
+  /** Folders the registry remembers, the open one excluded. */
+  recents: { path: string; name: string }[]
+}
+
+/** Every command that can run right now, in the order the palette lists them before anything is typed. A command that
+ *  would only be refused is left out rather than shown disabled: the palette is a list of things to do. */
+export function commandList(facts: CommandFacts): Command[] {
+  const list: Command[] = []
+  if (facts.vaultOpen) {
+    list.push({ id: 'new-note', label: 'New note', keys: 'Ctrl N' })
+    list.push({ id: 'new-folder', label: 'New folder', keys: 'Ctrl Shift N' })
+  }
+  if (facts.noteEditable) {
+    list.push({ id: 'rename', label: 'Rename note…', keys: 'F2' })
+    list.push({ id: 'move', label: 'Move note to…' })
+    list.push({ id: 'delete', label: 'Move note to trash', keys: 'Delete' })
+    if (facts.versionsOn) list.push({ id: 'versions', label: 'Show earlier versions…' })
+  }
+  if (facts.noteOpen) list.push({ id: 'close', label: 'Close note', keys: 'Ctrl W' })
+  list.push({ id: 'toggle-sidebar', label: 'Show or hide the sidebar', keys: 'Ctrl \\' })
+  if (facts.vaultOpen) list.push({ id: 'index-now', label: 'Index now' })
+  if (facts.canAllowEmbeddings) list.push({ id: 'allow-embeddings', label: 'Allow the embeddings download' })
+  list.push({ id: 'open-folder', label: 'Open folder…' })
+  for (const recent of facts.recents) list.push({ id: `recent:${recent.path}`, label: `Open recent: ${recent.name}` })
+  list.push({ id: 'settings', label: 'Settings', keys: 'Ctrl ,' })
+  list.push({ id: 'about', label: 'About Jott' })
+  list.push({ id: 'diagnostics', label: 'Diagnostics', keys: 'Ctrl Shift D' })
+  return list
+}
+
+/** Commands whose label holds every word typed, in list order. */
+export function filterCommands(commands: Command[], text: string): Command[] {
+  const words = text.toLowerCase().split(/\s+/).filter(Boolean)
+  if (words.length === 0) return commands
+  return commands.filter((command) => {
+    const label = command.label.toLowerCase()
+    return words.every((word) => label.includes(word))
+  })
+}
+
+/** Up and Down wrap around, so the last row is one key away from the first. */
+export function stepSelection(current: number, delta: number, count: number): number {
+  if (count <= 0) return 0
+  return (((current + delta) % count) + count) % count
+}
