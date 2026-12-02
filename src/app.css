@@ -12,9 +12,9 @@
    empty window. Inheriting the browser's canvas colour is only safe when you also inherit its background. */
 :root {
   color-scheme: light dark;
-  --paper: #fafaf9;
-  --ink: #23211f;
-  font: 14px/1.5 system-ui, "Segoe UI", Roboto, sans-serif;
+  --paper: #fbfbfa;
+  --ink: #262422;
+  font: 13.5px/1.5 "Segoe UI Variable Text", "Segoe UI", system-ui, Roboto, sans-serif;
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;
 
@@ -29,16 +29,24 @@
   --selected: color-mix(in srgb, var(--ink) 11%, transparent);
   /* A surface that sits slightly above the paper, so a control reads as a control. */
   --surface: #ffffff;
+  /* The sidebar sits a shade below the paper, so the page reads as the page. */
+  --side: #f4f3f1;
+  /* One hue for focus, selection, links, progress and ticked boxes. Amber and green keep their own meanings. */
+  --accent: #4f6bd8;
+  --accent-soft: color-mix(in srgb, var(--accent) 20%, transparent);
+  --shadow: 0 24px 60px rgb(0 0 0 / 22%), 0 0 0 1px var(--line);
   --radius: 8px;
   --ring: 0 0 0 3px color-mix(in srgb, var(--ink) 22%, transparent);
 }
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --paper: #1b1a19;
-    --ink: #eae7e3;
+    --paper: #1c1b1a;
+    --ink: #e9e6e2;
     /* Raised the other way: above a dark paper means *lighter*, not white. */
-    --surface: #242220;
+    --surface: #2a2927;
+    --side: #222120;
+    --accent: #8aa0ff;
   }
 }
 
@@ -154,4 +162,49 @@ textarea {
 :focus-visible {
   outline: 2px solid currentColor;
   outline-offset: 1px;
+}
+
+/* Icon buttons: no box until the pointer is on them. */
+button.icon {
+  display: inline-grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--muted);
+}
+
+button.icon:hover:not(:disabled) {
+  background: var(--hover);
+  color: var(--ink);
+}
+
+kbd {
+  font: 11px/1 "Segoe UI", system-ui, sans-serif;
+  color: var(--faint);
+  border: 1px solid var(--line);
+  border-bottom-width: 2px;
+  border-radius: 4px;
+  padding: 2px 5px;
+  background: var(--surface);
+  white-space: nowrap;
+}
+
+/* A dimmed window behind anything modal: the palette, a prompt, Settings. */
+.scrim {
+  position: fixed;
+  inset: 0;
+  background: color-mix(in srgb, #000 22%, transparent);
+  z-index: 40;
+}
+
+/* The floating card shared by the palette, prompts, menus and the status popover. */
+.card {
+  background: var(--surface);
+  color: var(--ink);
+  border-radius: 12px;
+  box-shadow: var(--shadow);
 }

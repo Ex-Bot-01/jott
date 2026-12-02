@@ -746,7 +746,58 @@ function historyFixture(over: Record<string, unknown> = {}): Record<string, unkn
  *  the old one has to go: left mounted, its timers (the download poll every 1.5 s) keep calling commands into the next
  *  test's log. `vi.resetModules()` gives every window its own copy of the runtime, so only that copy's `unmount`
  *  can tear it down — this file's own import belongs to a different one. */
-let mounted: { app: Component; unmount: (app: Component) => void } | null = null
+let mounted: { app: Component; unmount: (app: Component) => void; flush: () => void } | null = null
+
+/** The search box lives in the palette now. Open it the way a person does — Ctrl+P — unless it is already open, and
+ *  hand back its input. Flushed through the mounted window's own Svelte, so the palette is in the DOM on return. */
+function searchBox(): HTMLInputElement {
+  let box = document.querySelector('input[type="search"]') as HTMLInputElement | null
+  if (!box) {
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'p', ctrlKey: true, bubbles: true }))
+    mounted?.flush()
+    box = document.querySelector('input[type="search"]') as HTMLInputElement | null
+  }
+  return box as HTMLInputElement
+}
+
+/** A command from the palette, run the way a person runs one: open it in command mode and click the row. */
+function runCommand(id: string): void {
+  window.dispatchEvent(new KeyboardEvent('keydown', { key: 'P', ctrlKey: true, shiftKey: true, bubbles: true }))
+  mounted?.flush()
+  const row = document.querySelector(`[data-command="${id}"]`) as HTMLButtonElement | null
+  expect(row, `the palette offers ${id}`).not.toBeNull()
+  row!.click()
+  mounted?.flush()
+}
+
+/** Reopen a folder the registry remembers, from the folder menu above the tree. */
+function openRecentFolder(path: string): void {
+  if (!document.querySelector('[data-testid="vault-menu-list"]')) {
+    ;(document.querySelector('[data-testid="vault-menu"]') as HTMLButtonElement).click()
+    mounted?.flush()
+  }
+  const item = [...document.querySelectorAll('[data-testid="recent-folder"]')].find((b) => b.getAttribute('title') === path) as
+    | HTMLButtonElement
+    | undefined
+  expect(item, `the folder menu lists ${path}`).not.toBeUndefined()
+  item!.click()
+}
+
+/** Put the selection on `from..to` of the open note, which is what brings the format bubble up. */
+function selectText(from: number, to: number): EditorView {
+  const view = EditorView.findFromDOM(document.querySelector('.cm-content') as HTMLElement)!
+  view.dispatch({ selection: { anchor: from, head: to } })
+  mounted?.flush()
+  return view
+}
+
+/** The note's ⋯ menu, opened, so its items can be clicked. */
+function noteMenu(): void {
+  if (!document.querySelector('[data-testid="editor-close"]')) {
+    ;(document.querySelector('[data-testid="note-menu"]') as HTMLButtonElement).click()
+    mounted?.flush()
+  }
+}
 
 async function start(): Promise<{ errors: unknown[]; app: Component }> {
   if (mounted) {
@@ -768,7 +819,8 @@ async function start(): Promise<{ errors: unknown[]; app: Component }> {
   vi.resetModules()
   // `main.ts` default-exports what `mount()` returned, which is exactly what `unmount()` takes.
   const app = (await import('./main')).default as Component
-  mounted = { app, unmount: (await import('svelte')).unmount }
+  const svelte = await import('svelte')
+  mounted = { app, unmount: svelte.unmount, flush: svelte.flushSync }
   return { errors, app }
 }
 
@@ -836,7 +888,7 @@ describe('the window mounts', () => {
 
     const text = document.body.textContent ?? ''
     expect(text).toContain('Open a folder')
-    expect(document.querySelector('input[type="search"]')).not.toBeNull()
+    expect(document.querySelector('[data-testid="no-note"]'), 'the empty pane says what to do').not.toBeNull()
     expect(errors).toEqual([])
   })
 
@@ -862,13 +914,27 @@ describe('the window mounts', () => {
     expect(commands).toContain('list_vault')
   })
 
+  it('keeps the caret after what was typed, so the next letter adds to the query', async () => {
+    scenario.current = 'vault'
+    await start()
+
+    const box = searchBox()
+    box.value = 'fi'
+    box.setSelectionRange(2, 2)
+    box.dispatchEvent(new Event('input', { bubbles: true }))
+    mounted?.flush()
+
+    expect(box.selectionStart).toBe(2)
+    expect(box.selectionEnd).toBe(2)
+  })
+
   it('marks the words it searched for in each hit', async () => {
     // np sends a snippet and no offsets, so the window finds the words itself (§18.11). What it marks here has
     // to be what it marks when the note opens — one module answers both, and this is the visible half.
     scenario.current = 'vault'
     await start()
 
-    const box = document.querySelector('input[type="search"]') as HTMLInputElement
+    const box = searchBox()
     box.value = 'kumquat'
     box.dispatchEvent(new Event('input', { bubbles: true }))
 
@@ -884,7 +950,7 @@ describe('the window mounts', () => {
     slowSearch.on = true
     try {
       await start()
-      const box = document.querySelector('input[type="search"]') as HTMLInputElement
+      const box = searchBox()
       box.value = 'kumquat'
       box.dispatchEvent(new Event('input', { bubbles: true }))
       // Long enough for the debounce to fire and the slow request to be in flight — not long enough for it to answer.
@@ -892,11 +958,11 @@ describe('the window mounts', () => {
       box.value = 'kumquats'
       box.dispatchEvent(new Event('input', { bubbles: true }))
 
-      await vi.waitFor(() => expect(document.querySelector('.hit-path')?.textContent).toBe('inbox.md'), { timeout: 2000 })
+      await vi.waitFor(() => expect(document.querySelector('.hit-path')?.getAttribute('data-path')).toBe('inbox.md'), { timeout: 2000 })
       // The slow one answers at ~650 ms, after the newer answer is already on screen; it must not land.
       await new Promise((resolve) => setTimeout(resolve, 600))
       expect(document.body.textContent ?? '').not.toContain('stale.md')
-      expect(document.querySelector('.hit-path')!.textContent).toBe('inbox.md')
+      expect(document.querySelector('.hit-path')!.getAttribute('data-path')).toBe('inbox.md')
     } finally {
       slowSearch.on = false
     }
@@ -905,7 +971,7 @@ describe('the window mounts', () => {
   it('says the folder is not indexed rather than that nothing matched', async () => {
     scenario.current = 'vault'
     await start()
-    const box = document.querySelector('input[type="search"]') as HTMLInputElement
+    const box = searchBox()
     // The stub answers with an empty list for a query nobody has typed in this test run.
     box.value = 'zzznothing'
     box.dispatchEvent(new Event('input', { bubbles: true }))
@@ -969,7 +1035,7 @@ describe('the window mounts', () => {
     const { errors } = await start()
 
     // §9: the last vault reopens by itself, warnings and all.
-    await vi.waitFor(() => expect(document.body.textContent ?? '').toContain('inbox.md'))
+    await vi.waitFor(() => expect(document.querySelector('.tree button[data-rel="inbox.md"]')).not.toBeNull())
     const text = document.body.textContent ?? ''
     expect(commands).toContain('open_vault')
     expect(text).toContain('One folder could not be read.')
@@ -979,29 +1045,31 @@ describe('the window mounts', () => {
   })
 
   it('answers \"which np is this running\" without leaving the window', async () => {
-    // This panel exists because that question used to require a conversation with whoever reported a problem.
+    // This section exists because that question used to require a conversation with whoever reported a problem. It
+    // lives in Settings now, reached from the folder menu or the palette.
     const { errors } = await start()
 
-    const button = document.querySelector('button[aria-label=\"About Jott\"]')
-    expect(button, 'the header has no way to open the About panel').not.toBeNull()
-    button!.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    ;(document.querySelector('[data-testid="vault-menu"]') as HTMLButtonElement).click()
+    mounted?.flush()
+    const item = [...document.querySelectorAll('[role="menuitem"]')].find((b) => b.textContent?.trim() === 'About Jott')
+    expect(item, 'the folder menu has a way to About').not.toBeUndefined()
+    ;(item as HTMLButtonElement).click()
 
     await vi.waitFor(() => expect(document.body.textContent ?? '').toContain(NP_STUB_VERSION))
+    expect(document.querySelector('[data-testid="about"]'), 'About is a section of Settings').not.toBeNull()
     const text = document.body.textContent ?? ''
     expect(text).toContain('C:\\Program Files\\Jott\\np\\np.exe')
     expect(text).toContain('bundled')
     expect(text).toContain('jott.jsonl')
 
-    // The panel is also the way into the drawer: whoever opens About opened it because something is wrong, and
-    // nobody reads a keyboard shortcut in a README at the moment they need one.
-    const diag = [...document.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Diagnostics')
-    expect(diag, 'the About panel has no way into the diagnostics drawer').not.toBeUndefined()
+    // The section is also the way into the drawer: whoever opens About opened it because something is wrong.
+    const diag = [...document.querySelectorAll('[data-testid="about"] button')].find((b) => b.textContent?.trim() === 'Diagnostics')
+    expect(diag, 'the About section has no way into the diagnostics drawer').not.toBeUndefined()
     diag!.dispatchEvent(new MouseEvent('click', { bubbles: true }))
     await vi.waitFor(() => expect(document.body.textContent ?? '').toContain('What Jott is doing'))
 
-    // One thing on screen at a time. The drawer lives in the window's own flow, so an About panel left open would
-    // float above it behind a dimming scrim — over the very rows the person pressed the button to read.
-    expect(document.querySelector('[role="dialog"][aria-label="About Jott"]')).toBeNull()
+    // One thing on screen at a time: Settings goes as the drawer arrives, so nothing dims the rows being read.
+    expect(document.querySelector('[data-testid="settings"]')).toBeNull()
 
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
     await vi.waitFor(() => expect(document.body.textContent ?? '').not.toContain('What Jott is doing'))
@@ -1009,26 +1077,24 @@ describe('the window mounts', () => {
   })
 
   it('keeps About open when a click lands inside it', async () => {
-    // The dismiss handler sat on the scrim, and every click inside the panel bubbled up to it — so *Copy details*,
-    // a link, and even the Diagnostics button each closed the panel before doing their job. Only a click that
-    // actually landed on the scrim means "out".
+    // A click inside the panel must not count as a click on the scrim behind it: *Copy details*, a link and the
+    // Diagnostics button each have a job to do first. Only a click that lands on the scrim means "out".
     const { errors } = await start()
-    ;(document.querySelector('button[aria-label="About Jott"]') as HTMLElement).click()
-    await vi.waitFor(() => expect(document.querySelector('[role="dialog"][aria-label="About Jott"]')).not.toBeNull())
+    runCommand('about')
+    await vi.waitFor(() => expect(document.querySelector('[data-testid="about"]')).not.toBeNull())
 
-    const dialog = () => document.querySelector('[role="dialog"][aria-label="About Jott"]')
-    ;(document.querySelector('.panel') as HTMLElement).dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    const panel = () => document.querySelector('[data-testid="settings"]')
+    ;(document.querySelector('[data-testid="about"]') as HTMLElement).dispatchEvent(new MouseEvent('click', { bubbles: true }))
     await new Promise((resolve) => setTimeout(resolve, 30))
-    expect(dialog(), 'a click inside the panel dismissed it').not.toBeNull()
+    expect(panel(), 'a click inside the panel dismissed it').not.toBeNull()
 
     const copy = [...document.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Copy details')!
     copy.dispatchEvent(new MouseEvent('click', { bubbles: true }))
     await new Promise((resolve) => setTimeout(resolve, 30))
-    expect(dialog(), 'Copy details dismissed the panel it was standing in').not.toBeNull()
+    expect(panel(), 'Copy details dismissed the panel it was standing in').not.toBeNull()
 
-    // And the scrim still works, because that is the part of the screen that means "away with you".
-    ;(document.querySelector('.scrim') as HTMLElement).dispatchEvent(new MouseEvent('click', { bubbles: true }))
-    await vi.waitFor(() => expect(dialog()).toBeNull())
+    ;(document.querySelector('.settings-scrim') as HTMLElement).dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    await vi.waitFor(() => expect(panel()).toBeNull())
     expect(errors).toEqual([])
   })
 
@@ -1062,20 +1128,20 @@ describe('the window mounts', () => {
     expect(handle!.getAttribute('role')).toBe('separator')
     expect(handle!.getAttribute('aria-orientation')).toBe('vertical')
     expect(handle!.getAttribute('tabindex')).toBe('0')
-    expect(handle!.getAttribute('aria-valuenow')).toBe('364')
+    expect(handle!.getAttribute('aria-valuenow')).toBe('248')
 
     handle!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }))
-    await vi.waitFor(() => expect(handle!.getAttribute('aria-valuenow')).toBe('380'))
-    expect(document.querySelector('main.window')!.getAttribute('style') ?? '').toContain('--side: 380px')
-    expect(localStorage.getItem(SIDE_KEY)).toBe('380')
+    await vi.waitFor(() => expect(handle!.getAttribute('aria-valuenow')).toBe('264'))
+    expect(document.querySelector('main.window')!.getAttribute('style') ?? '').toContain('--side: 264px')
+    expect(localStorage.getItem(SIDE_KEY)).toBe('264')
 
     // Shift is the coarse step: 16 px at a time is precise and slow, and nobody drags back for a whole row.
     handle!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', shiftKey: true, bubbles: true }))
-    await vi.waitFor(() => expect(handle!.getAttribute('aria-valuenow')).toBe('332'))
+    await vi.waitFor(() => expect(handle!.getAttribute('aria-valuenow')).toBe('216'))
 
     handle!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Home', bubbles: true }))
-    await vi.waitFor(() => expect(handle!.getAttribute('aria-valuenow')).toBe('364'))
-    expect(localStorage.getItem(SIDE_KEY)).toBe('364')
+    await vi.waitFor(() => expect(handle!.getAttribute('aria-valuenow')).toBe('248'))
+    expect(localStorage.getItem(SIDE_KEY)).toBe('248')
     expect(errors).toEqual([])
   })
 
@@ -1124,14 +1190,14 @@ describe('the window mounts', () => {
     // The handle answers arrows; the window does not. A global arrow listener would move the columns every time
     // somebody read through a sentence with the caret.
     const { errors } = await start()
-    const box = document.querySelector('input[type="search"]') as HTMLInputElement
+    const box = searchBox()
     box.focus()
 
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }))
     await new Promise((resolve) => setTimeout(resolve, 50))
 
     const handle = document.querySelector('[data-testid="sidebar-splitter"]') as HTMLElement
-    expect(handle.getAttribute('aria-valuenow')).toBe('364')
+    expect(handle.getAttribute('aria-valuenow')).toBe('248')
     expect(localStorage.getItem(SIDE_KEY)).toBeNull()
     expect(errors).toEqual([])
   })
@@ -1203,10 +1269,9 @@ describe('the window mounts', () => {
     await vi.waitFor(() => expect(document.querySelector('[data-testid="diagnostics-drawer"]')).not.toBeNull())
 
     const drawer = document.querySelector('[data-testid="diagnostics-drawer"]') as HTMLElement
-    const status = document.querySelector('.status') as HTMLElement
-    expect(status, 'the window has no status line').not.toBeNull()
-    // The status strip comes after the drawer, so it is the last row of the window again.
-    expect(status.compareDocumentPosition(drawer) & Node.DOCUMENT_POSITION_PRECEDING).toBeTruthy()
+    const page = document.querySelector('.middle') as HTMLElement
+    // The drawer comes after the page, so it takes the window's last row, under everything that reads and writes.
+    expect(page.compareDocumentPosition(drawer) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
 
     // A claim about what the stylesheet says, not about what a screen shows: the drawer spans every column, and
     // neither it nor its activity list caps its own height any more — Task 4 gives it a height on purpose. Read as
@@ -1340,7 +1405,7 @@ describe('the window mounts', () => {
     handle.dispatchEvent(new MouseEvent('pointermove', { clientX: 420, buttons: 2, bubbles: true }))
     await new Promise((resolve) => setTimeout(resolve, 50))
 
-    expect(handle.getAttribute('aria-valuenow')).toBe('364')
+    expect(handle.getAttribute('aria-valuenow')).toBe('248')
     expect(localStorage.getItem(SIDE_KEY)).toBeNull()
     expect(errors).toEqual([])
   })
@@ -1439,7 +1504,7 @@ describe('the window mounts', () => {
     expect(items).toEqual(['Rename  (F2)', 'Move to…', 'Move to trash  (Delete)'])
 
     ;(document.querySelector('.row-menu button') as HTMLElement).click()
-    await vi.waitFor(() => expect(document.body.textContent ?? '').toContain('Rename to:'))
+    await vi.waitFor(() => expect(document.body.textContent ?? '').toContain('Rename to'))
   })
 
   it('makes a folder where the keyboard said to', async () => {
@@ -1462,7 +1527,7 @@ describe('the window mounts', () => {
     scenario.current = 'vault'
     await start()
 
-    const box = document.querySelector('input[type="search"]') as HTMLInputElement
+    const box = searchBox()
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'f', ctrlKey: true, bubbles: true }))
     expect(document.activeElement).toBe(box)
 
@@ -1474,19 +1539,16 @@ describe('the window mounts', () => {
   })
 
   it('reopens a folder from the recents list', async () => {
-    // The registry has kept recent folders since Task 6 and the window showed none of them, so "back to yesterday's
-    // notes" meant walking the folder picker every time.
+    // The registry has kept recent folders since Task 6; the folder menu above the tree lists them.
     scenario.current = 'vault'
     extraRecent.current = 'D:\\other'
     commands.length = 0
     try {
       await start()
-      const menu = document.querySelector('select.recents') as HTMLSelectElement
-      expect(menu).not.toBeNull()
-      expect([...menu.options].map((option) => option.textContent?.trim())).toContain('other')
-
-      menu.value = 'D:\\other'
-      menu.dispatchEvent(new Event('change', { bubbles: true }))
+      ;(document.querySelector('[data-testid="vault-menu"]') as HTMLButtonElement).click()
+      mounted?.flush()
+      expect([...document.querySelectorAll('[data-testid="recent-folder"]')].map((b) => b.textContent?.trim())).toContain('other')
+      openRecentFolder('D:\\other')
       await vi.waitFor(() => expect(commands.filter((cmd) => cmd === 'open_vault').length).toBeGreaterThan(1))
     } finally {
       extraRecent.current = null
@@ -1505,7 +1567,7 @@ describe('the window mounts', () => {
     // and waiting on it says nothing.
     await vi.waitFor(() => expect(document.querySelector('[contenteditable="true"]')).not.toBeNull())
 
-    const typing = document.querySelector('[contenteditable="true"]') ?? (document.querySelector('input[type="search"]') as Element)
+    const typing = document.querySelector('[contenteditable="true"]') ?? (searchBox() as Element)
     typing.dispatchEvent(new KeyboardEvent('keydown', { key: 'Delete', bubbles: true }))
     expect(document.body.textContent ?? '').not.toContain('Move ')// no trash prompt raised
 
@@ -1522,7 +1584,7 @@ describe('the window mounts', () => {
     searchSays.indexed = true
     try {
       await start()
-      const box = document.querySelector('input[type="search"]') as HTMLInputElement
+      const box = searchBox()
       box.value = 'zzznothing'
       box.dispatchEvent(new Event('input', { bubbles: true }))
 
@@ -1540,7 +1602,7 @@ describe('the window mounts', () => {
     // for exactly this answer, so the header would have promised meanings that were never looked for.
     scenario.current = 'vault'
     await start()
-    const box = document.querySelector('input[type="search"]') as HTMLInputElement
+    const box = searchBox()
     box.value = 'kestrel'
     box.dispatchEvent(new Event('input', { bubbles: true }))
 
@@ -1737,9 +1799,7 @@ describe('the window mounts', () => {
     ingest({ embedded: { ...readyReport } })
     await vi.waitFor(() => expect(document.querySelector('[data-testid="model-ready"]')).not.toBeNull(), { timeout: 2000 })
 
-    const menu = document.querySelector('select.recents') as HTMLSelectElement
-    menu.value = 'D:\\other'
-    menu.dispatchEvent(new Event('change', { bubbles: true }))
+    openRecentFolder('D:\\other')
     await vi.waitFor(() => expect(document.querySelector('[data-testid="model-ready"]')).toBeNull(), { timeout: 2000 })
     extraRecent.current = null
   })
@@ -1816,7 +1876,7 @@ describe('the window mounts', () => {
     localStorage.removeItem(PREFIX_KEY)
     const first = await start()
 
-    const box = document.querySelector('input[type="search"]') as HTMLInputElement
+    const box = searchBox()
     box.value = 'grand'
     box.dispatchEvent(new Event('input', { bubbles: true }))
     await vi.waitFor(() => expect(searchCalls.length).toBeGreaterThan(0))
@@ -1841,7 +1901,7 @@ describe('the window mounts', () => {
 
     const again = await prefixToggleInSettings()
     expect(again.checked, 'the choice is the app’s memory, not this window’s').toBe(true)
-    const box2 = document.querySelector('input[type="search"]') as HTMLInputElement
+    const box2 = searchBox()
     box2.value = 'grand'
     box2.dispatchEvent(new Event('input', { bubbles: true }))
     await vi.waitFor(() => expect(searchCalls.at(-1)?.prefix).toBe(true))
@@ -1857,7 +1917,7 @@ describe('the window mounts', () => {
     widening.on = true
     const { errors } = await start()
 
-    const box = document.querySelector('input[type="search"]') as HTMLInputElement
+    const box = searchBox()
     box.value = 'grand'
     box.dispatchEvent(new Event('input', { bubbles: true }))
 
@@ -1992,7 +2052,7 @@ describe('the window mounts', () => {
     searchSays.indexed = true
     const { errors } = await start()
 
-    const box = document.querySelector('input[type="search"]') as HTMLInputElement
+    const box = searchBox()
     box.value = 'zzz'
     box.dispatchEvent(new Event('input', { bubbles: true }))
 
@@ -2009,10 +2069,12 @@ describe('the window mounts', () => {
     expect(localStorage.getItem(PREFIX_KEY)).toBeNull()
     const toggle = await prefixToggleInSettings()
     expect(toggle.checked, 'a one-off offer must not move the toggle').toBe(false)
+    ;(document.querySelector('[data-testid="close-settings"]') as HTMLButtonElement).click()
 
     // Typing a new question starts from the remembered setting again.
-    box.value = 'zzzu'
-    box.dispatchEvent(new Event('input', { bubbles: true }))
+    const again = searchBox()
+    again.value = 'zzzu'
+    again.dispatchEvent(new Event('input', { bubbles: true }))
     await vi.waitFor(() => expect(searchCalls.at(-1)?.prefix).toBe(false))
 
     searchSays.indexed = null
@@ -2028,7 +2090,7 @@ describe('the window mounts', () => {
     searchSays.indexed = true
     const { errors } = await start()
 
-    const box = document.querySelector('input[type="search"]') as HTMLInputElement
+    const box = searchBox()
     box.value = 'grand'
     box.dispatchEvent(new Event('input', { bubbles: true }))
     const offer = await vi.waitFor(() => {
@@ -2041,7 +2103,7 @@ describe('the window mounts', () => {
     widening.on = true
     offer.click()
     const row = await vi.waitFor(() => {
-      const el = [...document.querySelectorAll('.results button')].find((b) => b.textContent?.includes('family.md'))
+      const el = [...document.querySelectorAll('.results button')].find((b) => b.querySelector('.hit-path')?.getAttribute('data-path') === 'family.md')
       expect(el, 'the widened search should put a row on screen').not.toBeUndefined()
       return el as HTMLButtonElement
     }, { timeout: 2000 })
@@ -2127,64 +2189,53 @@ describe('the window mounts', () => {
   })
 
 
-  it('ticks a task on the start page through core, and says so when its line moved', async () => {
+  it('keeps the daily note out of the window', async () => {
+    // The start page, its tasks and the today keys are out of the window for now; the core commands stay for later.
     scenario.current = 'vault'
-    const now = new Date()
-    const pad = (n: number) => String(n).padStart(2, '0')
-    const today = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`
-    const row = (line: number, text: string, parentLine: number | null) => ({
-      path: `daily/${today}.md`, title: null, line, text, state: 'open', anchor: `t-${line}aaaa`,
-      depth: parentLine === null ? 0 : 1, parentLine, date: today, dateSource: 'frontmatter',
-    })
-    todayStub.items = [row(8, 'Send offer', null), row(9, 'Check prices', 8)]
     const { errors } = await start()
-
-    await vi.waitFor(() => expect(document.querySelectorAll('[data-testid="today-task"]').length).toBe(2), { timeout: 2000 })
-    expect(commands).toContain('open_today')
-    const boxes = () => [...document.querySelectorAll('[data-testid="today"] input[type="checkbox"]')] as HTMLInputElement[]
-    expect(boxes().map((b) => b.getAttribute('aria-label'))).toEqual(['Send offer', 'Check prices'])
-
-    boxes()[1].click()
-    await vi.waitFor(() => expect(todayStub.ticks.length).toBe(1), { timeout: 2000 })
-    // What np reported for the line travels with the tick, so core can refuse a line that says something else now.
-    expect(todayStub.ticks[0]).toEqual({ rel: `daily/${today}.md`, line: 9, text: 'Check prices', done: true })
-    await vi.waitFor(() => expect(boxes()[1].checked).toBe(true), { timeout: 2000 })
-
-    todayStub.refuse = true
-    boxes()[0].click()
-    await vi.waitFor(() => expect(document.querySelector('[data-testid="today"] [role="status"]')?.textContent).toContain('no longer says'), { timeout: 2000 })
-    expect(boxes()[0].checked, 'a refused tick does not stay drawn as ticked').toBe(false)
+    await vi.waitFor(() => expect(document.querySelector('[data-testid="empty-state"]')).not.toBeNull(), { timeout: 2000 })
+    expect(document.querySelector('[data-testid="today"]'), 'no start page').toBeNull()
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'T', ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true }))
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 't', ctrlKey: true, bubbles: true, cancelable: true }))
+    await new Promise((resolve) => setTimeout(resolve, 60))
+    expect(commands, 'nothing asks core for the daily loop').not.toContain('open_today')
+    expect(commands).not.toContain('list_items')
     expect(errors).toEqual([])
   })
 
   it('closes the note that is open', async () => {
-    // The ask: "I see no close or X button where I can close my current note." There was not one, and there was no
-    // other way out either — `selected` only ever changed by clicking another row.
+    // "I see no close or X button where I can close my current note." Close lives in the note's ⋯ menu, on Ctrl+W
+    // and on Escape; with nothing open, there is no menu to offer it.
     scenario.current = 'vault'
     const { errors } = await start()
 
-    const close = () => document.querySelector('[data-testid="close-note"]') as HTMLButtonElement | null
-    expect(close(), 'the window offers a way to close a note').not.toBeNull()
-    expect(close()!.disabled, 'with nothing open there is nothing to close').toBe(true)
+    expect(document.querySelector('[data-testid="note-menu"]'), 'with nothing open there is nothing to close').toBeNull()
 
     ;(document.querySelector('.tree button[data-kind="Note"]') as HTMLElement).dispatchEvent(new MouseEvent('click', { bubbles: true }))
     await vi.waitFor(() => expect(document.querySelector('.cm > .cm-editor')).not.toBeNull(), { timeout: 2000 })
-    expect(close()!.disabled).toBe(false)
-
-    close()!.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    noteMenu()
+    ;(document.querySelector('[data-testid="editor-close"]') as HTMLButtonElement).dispatchEvent(new MouseEvent('click', { bubbles: true }))
 
     await vi.waitFor(() => expect(document.querySelector('.cm > .cm-editor')).toBeNull(), { timeout: 2000 })
-    expect(document.querySelector('[data-testid="today"]'), 'with a folder open, the empty pane is the start page').not.toBeNull()
-    expect(close()!.disabled, 'and the button knows there is nothing open now').toBe(true)
+    expect(document.querySelector('[data-testid="empty-state"]'), 'with a folder open, the empty pane lists recent notes').not.toBeNull()
+    expect(document.querySelector('[data-testid="note-menu"]'), 'and the menu goes with the note').toBeNull()
     // Closing is not saving. Nothing was dirty, and even so: no write went anywhere.
     expect(commands).not.toContain('save_note')
 
-    // The same key, from the body.
+    // Ctrl+W, from anywhere.
+    ;(document.querySelector('.tree button[data-kind="Note"]') as HTMLElement).dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    await vi.waitFor(() => expect(document.querySelector('.cm > .cm-editor')).not.toBeNull(), { timeout: 2000 })
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'w', ctrlKey: true, bubbles: true, cancelable: true }))
+    await vi.waitFor(() => expect(document.querySelector('.cm > .cm-editor')).toBeNull(), { timeout: 2000 })
+
+    // The same key as always, from the body.
     ;(document.querySelector('.tree button[data-kind="Note"]') as HTMLElement).dispatchEvent(new MouseEvent('click', { bubbles: true }))
     await vi.waitFor(() => expect(document.querySelector('.cm > .cm-editor')).not.toBeNull(), { timeout: 2000 })
     document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
     await vi.waitFor(() => expect(document.querySelector('.cm > .cm-editor')).toBeNull(), { timeout: 2000 })
 
+    // The note the window just had open is first in the recent list.
+    expect(document.querySelector('[data-testid="recent-notes"]')?.textContent).toContain('inbox')
     expect(errors).toEqual([])
   })
 
@@ -2197,7 +2248,7 @@ describe('the window mounts', () => {
     ;(document.querySelector('.tree button[data-kind="Note"]') as HTMLElement).dispatchEvent(new MouseEvent('click', { bubbles: true }))
     await vi.waitFor(() => expect(document.querySelector('.cm > .cm-editor')).not.toBeNull(), { timeout: 2000 })
 
-    const box = document.querySelector('input[type="search"]') as HTMLInputElement
+    const box = searchBox()
     box.focus()
     box.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
     await new Promise((resolve) => setTimeout(resolve, 120))
@@ -2209,64 +2260,65 @@ describe('the window mounts', () => {
 
   /** Click a row in the tree and wait for CodeMirror to have the file. */
   async function openFromTree(name: string): Promise<void> {
-    const row = [...document.querySelectorAll('.tree button')].find((b) => b.textContent?.includes(name))
+    const row = [...document.querySelectorAll('.tree button')].find((b) => b.getAttribute('data-rel') === name || b.textContent?.includes(name))
     expect(row, `${name} is a row in the tree`).not.toBeUndefined()
     ;(row as HTMLButtonElement).dispatchEvent(new MouseEvent('click', { bubbles: true }))
     await vi.waitFor(() => expect(document.querySelector('.cm-editor')).not.toBeNull(), { timeout: 2000 })
   }
 
-  it('offers the format bar above an editable note', async () => {
+  it('offers the format bubble over selected text in an editable note', async () => {
     scenario.current = 'vault'
     const { errors } = await start()
     await openFromTree('inbox.md')
 
+    expect(document.querySelector('[data-testid="format-bar"]'), 'nothing selected, nothing over the text').toBeNull()
+    selectText(11, 18)
     const bar = document.querySelector('[data-testid="format-bar"]') as HTMLElement
-    expect(bar, 'a note you can edit has a bar to format it with').not.toBeNull()
+    expect(bar, 'a selection in a note you can edit brings the bubble up').not.toBeNull()
     const kinds = [...bar.querySelectorAll('button[data-mark]')].map((b) => b.getAttribute('data-mark'))
     expect(kinds).toEqual(['bold', 'italic', 'code', 'link', 'bullet', 'task', 'heading'])
     for (const b of bar.querySelectorAll('button[data-mark]')) {
       const mark = b.getAttribute('data-mark')
       expect(b.getAttribute('aria-pressed'), `${mark} says whether it applies`).toMatch(/^(true|false)$/)
     }
-    // The name row answers "which note am I looking at". One row says it, not two: 0.0.26 already put the file's
-    // name above the editor beside its close button, and my first version of this added a second name line to the
-    // editor pane — visible in the browser, invisible to every test, because nothing was counting.
+    // One row says which note this is.
     expect(document.querySelectorAll('.note-name'), 'the name is said once, not twice').toHaveLength(1)
-    expect(document.querySelector('[data-testid="note-name"]')?.textContent).toContain('inbox.md')
+    expect(document.querySelector('[data-testid="note-name"]')?.textContent).toContain('inbox')
+
+    // Collapsing the selection takes it away again.
+    selectText(11, 11)
+    expect(document.querySelector('[data-testid="format-bar"]')).toBeNull()
     expect(errors).toEqual([])
   })
 
   it('presses bold into the buffer, and takes it off again', async () => {
-    // jsdom runs CodeMirror for real here — the existing dark-mode test reads `.cm-content` — so a click is
-    // allowed to prove the wiring end to end. What it may not claim is anything about how the bar looks.
+    // jsdom runs CodeMirror for real here, so a click is allowed to prove the wiring end to end.
     scenario.current = 'vault'
     const { errors } = await start()
     await openFromTree('inbox.md')
 
-    const bold = document.querySelector('button[data-mark="bold"]') as HTMLButtonElement
-    bold.dispatchEvent(new MouseEvent('click', { bubbles: true }))
-    await vi.waitFor(() => expect(document.querySelector('.cm-content')?.textContent).toContain('****'))
-    expect(bold.getAttribute('aria-pressed'), 'the caret is inside the pair it just inserted').toBe('true')
+    selectText(11, 18)
+    const bold = () => document.querySelector('button[data-mark="bold"]') as HTMLButtonElement
+    bold().dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    await vi.waitFor(() => expect(document.querySelector('.cm-content')?.textContent).toContain('**kumquat**'))
+    await vi.waitFor(() => expect(bold().getAttribute('aria-pressed'), 'the selection is inside the pair it just wrapped').toBe('true'))
 
-    bold.dispatchEvent(new MouseEvent('click', { bubbles: true }))
-    await vi.waitFor(() => expect(document.querySelector('.cm-content')?.textContent).not.toContain('****'))
-    expect(bold.getAttribute('aria-pressed')).toBe('false')
+    bold().dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    await vi.waitFor(() => expect(document.querySelector('.cm-content')?.textContent).not.toContain('**'))
+    await vi.waitFor(() => expect(bold().getAttribute('aria-pressed')).toBe('false'))
 
-    // Review Focus 5: one press is one undo step. A wrap dispatched as two transactions puts the text back and
-    // strands the caret, which reads as Ctrl+Z having done nothing at all.
-    bold.dispatchEvent(new MouseEvent('click', { bubbles: true }))
-    await vi.waitFor(() => expect(document.querySelector('.cm-content')?.textContent).toContain('****'))
+    // One press is one undo step.
+    bold().dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    await vi.waitFor(() => expect(document.querySelector('.cm-content')?.textContent).toContain('**kumquat**'))
     document
       .querySelector('.cm-content')!
       .dispatchEvent(new KeyboardEvent('keydown', { key: 'z', ctrlKey: true, bubbles: true }))
-    await vi.waitFor(() => expect(document.querySelector('.cm-content')?.textContent).not.toContain('****'))
+    await vi.waitFor(() => expect(document.querySelector('.cm-content')?.textContent).not.toContain('**'))
     expect(errors).toEqual([])
   })
 
   it('undoes one press at a time', async () => {
-    // Two presses inside half a second are one user event to CodeMirror's history unless each dispatch names one:
-    // `userEvent: undefined` passes its join test, so adjacent edits compose and Ctrl+Z takes both back. That is the
-    // key that appears not to work, on the release whose whole point is that pressing a button does something.
+    // Two presses inside half a second are one user event to CodeMirror's history unless each dispatch names one.
     scenario.current = 'vault'
     const { errors } = await start()
     await openFromTree('inbox.md')
@@ -2277,17 +2329,18 @@ describe('the window mounts', () => {
         new MouseEvent('click', { bubbles: true }),
       )
 
+    selectText(11, 18)
     press('bold')
-    await vi.waitFor(() => expect(content.textContent).toContain('****'))
+    await vi.waitFor(() => expect(content.textContent).toContain('**kumquat**'))
     const afterBold = content.textContent
     press('italic')
-    await vi.waitFor(() => expect(content.textContent).toContain('__'))
+    await vi.waitFor(() => expect(content.textContent).toMatch(/[_*]kumquat[_*]\*\*/))
 
     const undo = () =>
       content.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', ctrlKey: true, bubbles: true }))
     undo()
-    await vi.waitFor(() => expect(content.textContent).not.toContain('__'))
-    expect(content.textContent, 'one Ctrl+Z takes back the italic and leaves the bold').toBe(afterBold)
+    await vi.waitFor(() => expect(content.textContent).toBe(afterBold))
+    expect(content.textContent, 'one Ctrl+Z takes back the italic and leaves the bold').toContain('**kumquat**')
     expect(errors).toEqual([])
   })
 
@@ -2376,22 +2429,6 @@ describe('the window mounts', () => {
     expect(errors).toEqual([])
   })
 
-  it('opens today’s note on Ctrl+Shift+T with the caret at its end (issue #34)', async () => {
-    scenario.current = 'vault'
-    const { errors } = await start()
-    await vi.waitFor(() => expect(document.querySelector('[data-testid="today"]')).not.toBeNull(), { timeout: 2000 })
-
-    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'T', ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true }))
-    await vi.waitFor(() => expect(document.querySelector('[data-testid="note-name"]')?.textContent).toContain('daily/'), { timeout: 2000 })
-    await vi.waitFor(() => {
-      const view = EditorView.findFromDOM(document.querySelector('.cm-content') as HTMLElement)!
-      expect(view.state.selection.main.head, 'ready to type at the end').toBe(view.state.doc.length)
-      expect(view.hasFocus).toBe(true)
-    }, { timeout: 2000 })
-    expect(commands).toContain('open_today')
-    expect(errors).toEqual([])
-  })
-
   it('watches for a download after Index now, and keeps the bar through a status read that failed (issue #33)', async () => {
     scenario.current = 'vault'
     const { errors } = await start()
@@ -2446,18 +2483,15 @@ describe('the window mounts', () => {
     )
   })
 
-  it('says the note’s folder quietly and the bar stays put', () => {
-    // Claims about what the stylesheets say — jsdom computes no layout, so it shows neither a muted span nor a bar
-    // that refuses to scroll away. What prompted the first is that `.quiet` inside the name row had no rule of its
-    // own at all: folder and filename both came out in full-weight ink while the write-up promised one muted.
-    const app = readFileSync(join(process.cwd(), 'src', 'App.svelte'), 'utf8')
-    expect(rule(app, '.note-bar .quiet')).toContain('var(--muted)')
-    expect(rule(app, '.note-name')).not.toContain('font-weight: 400')
+  it('says the note’s folder quietly and keeps the bubble out of the text', () => {
+    // Claims about what the stylesheets say — jsdom computes no layout. The folder in the top bar is muted beside the
+    // note's own name, and the bubble floats over the page instead of taking a row the text would have to move for.
+    const top = readFileSync(join(process.cwd(), 'src', 'lib', 'TopBar.svelte'), 'utf8')
+    expect(rule(top, '.note-name')).toContain('var(--faint)')
+    expect(rule(top, '.note-name b')).toContain('var(--ink)')
 
     const editor = readFileSync(join(process.cwd(), 'src', 'lib', 'Editor.svelte'), 'utf8')
-    expect(rule(editor, '.format-bar'), 'the bar is not allowed to scroll off with the buffer').toContain(
-      'flex: 0 0 auto',
-    )
+    expect(rule(editor, '.format-bar'), 'the bubble floats over the text').toContain('position: absolute')
   })
 
   it('paints markdown with its own classes, not CodeMirror’s defaults', async () => {
@@ -2474,10 +2508,9 @@ describe('the window mounts', () => {
     expect(document.querySelector('.cm-content .md-h1'), 'the heading line carries our own class').not.toBeNull()
     expect(document.querySelector('.cm-content .md-meta'), 'the `#` itself carries our own class').not.toBeNull()
 
-    // Bold needs marked text, and the bar is how a person makes some: select the word, press Bold, and the class
+    // Bold needs marked text, and the bubble is how a person makes some: select the word, press Bold, and the class
     // must arrive on the word rather than staying CodeMirror's.
-    const view = EditorView.findFromDOM(document.querySelector('.cm-content') as HTMLElement)!
-    view.dispatch({ selection: { anchor: 11, head: 18 } })
+    selectText(11, 18)
     ;(document.querySelector('button[data-mark="bold"]') as HTMLButtonElement).dispatchEvent(
       new MouseEvent('click', { bubbles: true }),
     )
@@ -2500,17 +2533,13 @@ describe('the window mounts', () => {
     }
   })
 
-  it('sits the format bar over the text it formats', () => {
-    // Another claim about the stylesheet. The buffer centres its measure with a fluid inline padding, while the bar
-    // kept a flat 0.75rem — at 1400 px the first control sat about 120 px to the left of the first character, so the
-    // controls floated in the gutter above empty space instead of over the words they change. One measure, read by
-    // both rules, is the whole fix; a test that only checked "the bar has padding" would have passed all along.
+  it('sits the format bubble over the selection it formats', () => {
+    // Another claim about the stylesheet: the bubble is placed from the selection's own coordinates, so it is
+    // positioned absolutely inside the editor pane, which is the box those coordinates are measured from.
     const editor = readFileSync(join(process.cwd(), 'src', 'lib', 'Editor.svelte'), 'utf8')
-    const inline = (block: string) => /padding-inline: ([^;]+);/.exec(block)?.[1]?.trim()
-    const content = rule(editor, '.cm :global(.cm-content)')
-    const bar = rule(editor, '.format-bar')
-    expect(inline(content), 'the buffer declares the measure the window centres on').toBeTruthy()
-    expect(inline(bar), 'the bar takes the same inline padding as the text beneath it').toBe(inline(content))
+    expect(rule(editor, '.editor')).toContain('position: relative')
+    expect(rule(editor, '.format-bar')).toContain('position: absolute')
+    expect(editor).toContain('coordsAtPos(range.from)')
   })
 
   it('makes an engaged button look engaged rather than focused', () => {
@@ -2529,6 +2558,7 @@ describe('the window mounts', () => {
     const { errors } = await start()
     await openFromTree('INDEX.md')
 
+    selectText(0, 4)
     expect(document.querySelector('[data-testid="format-bar"]'), 'np wrote this file').toBeNull()
     // The name row stays — looking is allowed, and the window says which of the two it is showing. What goes is the
     // offer to format a file core refuses to write.
@@ -2557,7 +2587,7 @@ describe('the window mounts', () => {
     readNoteSays.catalogue = true
     const { errors } = await start()
 
-    const row = [...document.querySelectorAll('.tree button')].find((b) => b.textContent?.includes('INDEX.md'))
+    const row = [...document.querySelectorAll('.tree button')].find((b) => b.getAttribute('data-rel') === 'INDEX.md')
     expect(row, 'np’s catalogue is a row in the tree').not.toBeUndefined()
     expect((row as HTMLButtonElement).disabled, 'a row you cannot click reads as a broken file').toBe(false)
 
@@ -2577,7 +2607,7 @@ describe('the window mounts', () => {
     expect(document.body.textContent ?? '').toContain('cannot be edited')
 
     // An ordinary note next to it is still editable — the flag is per file, not a mode for the window.
-    const note = [...document.querySelectorAll('.tree button')].find((b) => b.textContent?.includes('inbox.md'))
+    const note = [...document.querySelectorAll('.tree button')].find((b) => b.getAttribute('data-rel') === 'inbox.md')
     ;(note as HTMLButtonElement).dispatchEvent(new MouseEvent('click', { bubbles: true }))
     await vi.waitFor(() => expect(document.querySelector('.cm-content')?.getAttribute('contenteditable')).toBe('true'), { timeout: 2000 })
 
@@ -2716,7 +2746,7 @@ describe('the window mounts', () => {
       const errors = first.errors
 
       const box = (await vi.waitFor(() => {
-        const el = document.querySelector('input[type="search"]') as HTMLInputElement | null
+        const el = searchBox() as HTMLInputElement | null
         expect(el).not.toBeNull()
         return el!
       }, { timeout: 2000 })) as HTMLInputElement
@@ -2740,7 +2770,7 @@ describe('the window mounts', () => {
       scenario.current = 'vault'
       const second = await start()
       const box2 = (await vi.waitFor(() => {
-        const el = document.querySelector('input[type="search"]') as HTMLInputElement | null
+        const el = searchBox() as HTMLInputElement | null
         expect(el).not.toBeNull()
         return el!
       }, { timeout: 2000 })) as HTMLInputElement
@@ -2760,7 +2790,7 @@ describe('the window mounts', () => {
       // "grand" is the query this fixture answers with an empty list, so the sentence under test is the one about
       // there being nothing to find.
       const box = (await vi.waitFor(() => {
-        const el = document.querySelector('input[type="search"]') as HTMLInputElement | null
+        const el = searchBox() as HTMLInputElement | null
         expect(el).not.toBeNull()
         return el!
       }, { timeout: 2000 })) as HTMLInputElement
@@ -2776,6 +2806,8 @@ describe('the window mounts', () => {
       // And an empty meanings-only answer does not claim nothing matched: note-processor#11 leaves it unable to say.
       typed('semantic')
       await vi.waitFor(() => expect(searchCalls.at(-1)!.mode).toBe('semantic'), { timeout: 2000 })
+      ;(document.querySelector('[data-testid="close-settings"]') as HTMLButtonElement).click()
+      searchBox()
       const none = await vi.waitFor(() => {
         const el = document.querySelector('.results .none') as HTMLElement | null
         expect(el, 'an empty answer says something').not.toBeNull()
@@ -2837,16 +2869,22 @@ describe('the window mounts', () => {
     ;(document.querySelector('.tree button[data-kind="Note"]') as HTMLElement).dispatchEvent(new MouseEvent('click', { bubbles: true }))
     await vi.waitFor(() => expect(document.querySelector('.cm > .cm-editor')).not.toBeNull(), { timeout: 2000 })
 
-    ;(document.querySelector('button.about') as HTMLButtonElement).click()
-    const about = await vi.waitFor(() => {
-      const el = document.querySelector('.panel[role="dialog"]') as HTMLElement | null
-      expect(el, 'About opened').not.toBeNull()
-      return el!
-    }, { timeout: 2000 })
-    expect(about).not.toBeNull()
+    runCommand('about')
+    await vi.waitFor(() => expect(document.querySelector('[data-testid="about"]'), 'About opened').not.toBeNull(), { timeout: 2000 })
 
     document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
-    await vi.waitFor(() => expect(document.querySelector('.panel[role="dialog"]')).toBeNull(), { timeout: 2000 })
+    await vi.waitFor(() => expect(document.querySelector('[data-testid="settings"]')).toBeNull(), { timeout: 2000 })
+
+    // The palette is one overlay too: Escape closes it and leaves the note.
+    searchBox()
+    document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    await vi.waitFor(() => expect(document.querySelector('[data-testid="palette"]')).toBeNull(), { timeout: 2000 })
+    expect(document.querySelector('.cm > .cm-editor'), 'the note behind the palette is still open').not.toBeNull()
+
+    // And the note's own menu.
+    noteMenu()
+    document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    await vi.waitFor(() => expect(document.querySelector('[data-testid="editor-close"]')).toBeNull(), { timeout: 2000 })
     expect(document.querySelector('.cm > .cm-editor'), 'the note behind it is still open').not.toBeNull()
 
     // And a dialog: Escape cancels what was asked, rather than answering it by closing the note.
@@ -2896,7 +2934,7 @@ describe('the window mounts', () => {
     view.dispatch({ changes: { from: 0, insert: 'a line typed and not yet saved\n' } })
     // Deliberately no waiting: the mirror tick is 500 ms away, and this test has to finish inside it to prove that
     // teardown flushed rather than a timer having had time to fire.
-    ;(document.querySelector('[data-testid="close-note"]') as HTMLButtonElement).click()
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'w', ctrlKey: true, bubbles: true, cancelable: true }))
 
     await vi.waitFor(() => expect(document.querySelector('.cm > .cm-editor')).toBeNull(), { timeout: 2000 })
     expect(commands, 'the buffer reached core before the editor was destroyed').toContain('mirror_buffer')
@@ -2926,7 +2964,7 @@ describe('the window mounts', () => {
     await vi.waitFor(() => expect(document.querySelector('.cm > .cm-editor')).not.toBeNull(), { timeout: 2000 })
 
     const box = (await vi.waitFor(() => {
-      const el = document.querySelector('input[type="search"]') as HTMLInputElement | null
+      const el = searchBox() as HTMLInputElement | null
       expect(el).not.toBeNull()
       return el!
     }, { timeout: 2000 })) as HTMLInputElement
@@ -2938,12 +2976,13 @@ describe('the window mounts', () => {
     await vi.waitFor(() => expect(document.querySelector('[data-testid="settings-notice"]')).not.toBeNull(), { timeout: 2000 })
     ;(document.querySelector('[data-testid="close-settings"]') as HTMLButtonElement).click()
 
-    const menu = document.querySelector('select.recents') as HTMLSelectElement
-    menu.value = 'D:\\other'
-    menu.dispatchEvent(new Event('change', { bubbles: true }))
+    openRecentFolder('D:\\other')
 
-    await vi.waitFor(() => expect(document.querySelector('.results')).toBeNull(), { timeout: 2000 })
-    expect(document.querySelector('.cm > .cm-editor'), 'the other folder does not have this note open').toBeNull()
+    await vi.waitFor(() => expect(document.querySelector('.cm > .cm-editor'), 'the other folder does not have this note open').toBeNull(), { timeout: 2000 })
+    const reopened = searchBox()
+    expect(reopened.value, 'the query went with the folder').toBe('')
+    expect(document.querySelector('.results'), 'and so did the answer').toBeNull()
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
 
     // And the panel has no fact left to speak from: it warns about vectors only where np said there were none, in
     // *this* folder. Before this fix it repeated the old folder's answer as a property of the new one.
@@ -2957,10 +2996,8 @@ describe('the window mounts', () => {
 
 
   it('does not offer rename and delete for note-processor’s own catalogue', async () => {
-    // The row menu already refuses: `actionsFor` returns nothing for a generated file. Making the catalogue openable
-    // meant its row became selectable, which quietly enabled two toolbar buttons whose commands core will refuse. Two
-    // doors in one window saying opposite things about whether a file is touchable is the thing to fix — the refusal
-    // belongs in front of the click, not only behind it.
+    // The row menu refuses (`actionsFor` returns nothing for a generated file); the note menu and the palette have to
+    // agree with it, or the window offers two opposite answers about whether a file is touchable.
     scenario.current = 'vault'
     const { errors } = await start()
 
@@ -2970,23 +3007,33 @@ describe('the window mounts', () => {
       expect(el, 'the fixture has np’s catalogue').not.toBeNull()
       catalogue = el!
     }, { timeout: 2000 })
-    const toolbar = (label: string) =>
-      [...document.querySelectorAll('button')].find((b) => (b.textContent ?? '').trim() === label) as HTMLButtonElement
+    const offered = (id: string) => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'P', ctrlKey: true, shiftKey: true, bubbles: true }))
+      mounted?.flush()
+      const there = document.querySelector(`[data-command="${id}"]`) !== null
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+      mounted?.flush()
+      return there
+    }
 
-    // Nothing selected: both are down.
-    expect(toolbar('rename').disabled, 'nothing is selected').toBe(true)
-    expect(toolbar('delete').disabled).toBe(true)
+    // Nothing selected: neither is offered.
+    expect(offered('rename'), 'nothing is selected').toBe(false)
+    expect(offered('delete')).toBe(false)
 
     catalogue.click()
-    await vi.waitFor(() => expect(document.querySelector('[data-testid="readonly-banner"]') ?? document.querySelector('.cm-editor')).not.toBeNull(), { timeout: 2000 })
-    expect(toolbar('rename').disabled, 'selecting np’s file must not enable rename').toBe(true)
-    expect(toolbar('delete').disabled).toBe(true)
+    await vi.waitFor(() => expect(document.querySelector('.cm-editor')).not.toBeNull(), { timeout: 2000 })
+    expect(offered('rename'), 'selecting np’s file must not offer rename').toBe(false)
+    expect(offered('delete')).toBe(false)
+    noteMenu()
+    expect(document.querySelector('[data-testid="editor-rename"]'), 'nor does its menu').toBeNull()
+    expect(document.querySelector('[data-testid="editor-close"]'), 'closing is still offered').not.toBeNull()
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
 
-    // And a note of ours still enables both, so this is not the buttons going quiet.
+    // And a note of ours offers both, so this is not the commands going quiet.
     const note = document.querySelector('.tree button[data-kind="Note"]') as HTMLElement
     note.click()
-    await vi.waitFor(() => expect(toolbar('rename').disabled).toBe(false), { timeout: 2000 })
-    expect(toolbar('delete').disabled).toBe(false)
+    await vi.waitFor(() => expect(offered('rename')).toBe(true), { timeout: 2000 })
+    expect(offered('delete')).toBe(true)
     expect(errors).toEqual([])
   })
 
@@ -3355,7 +3402,7 @@ describe('the window mounts', () => {
       expect(el, 'the dialog says where the note will go').not.toBeNull()
       return el!
     }, { timeout: 2000 })) as HTMLInputElement
-    expect(document.querySelector('label[for="rel"]')?.textContent).toContain('notes/')
+    expect(document.querySelector('label[for="rel"]')?.textContent).toContain('in notes')
     // Issue #34: a name is already there, the caret is in the box, and the name is selected so typing replaces it.
     expect(field.value).toBe('Untitled')
     expect(document.activeElement, 'nobody has to click into the box first').toBe(field)
@@ -3524,8 +3571,7 @@ describe('the window mounts', () => {
     }, { timeout: 2000 })
     expect(said.textContent).toContain('.md')
 
-    const close = document.querySelector('[data-testid="close-note"]') as HTMLButtonElement
-    expect(close.disabled, 'nothing was opened, so there is nothing to close').toBe(true)
+    expect(document.querySelector('[data-testid="note-menu"]'), 'nothing was opened, so there is nothing to close').toBeNull()
     expect(commands, 'and no read was asked for on a file the tree calls an image').not.toContain('read_note')
     expect(errors).toEqual([])
   })
@@ -3612,6 +3658,7 @@ describe('the window mounts', () => {
     }, { timeout: 2000 })
     row.click()
     const versions = await vi.waitFor(() => {
+      if (document.querySelector('[data-testid="note-menu"]')) noteMenu()
       const el = document.querySelector('[data-testid="editor-versions"]') as HTMLButtonElement | null
       expect(el, 'a folder with history offers the note’s versions beside it').not.toBeNull()
       return el!
@@ -3646,6 +3693,7 @@ describe('the window mounts', () => {
     await vi.waitFor(() => expect(document.querySelector('.tree button[data-kind="Note"]')).not.toBeNull(), { timeout: 2000 })
     ;(document.querySelector('.tree button[data-kind="Note"]') as HTMLElement).click()
     const versions = await vi.waitFor(() => {
+      if (document.querySelector('[data-testid="note-menu"]')) noteMenu()
       const el = document.querySelector('[data-testid="editor-versions"]') as HTMLButtonElement | null
       expect(el).not.toBeNull()
       return el!
@@ -3659,14 +3707,12 @@ describe('the window mounts', () => {
 
     panel.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
     await vi.waitFor(() => expect(document.querySelector('[data-testid="versions"]')).toBeNull(), { timeout: 2000 })
-    expect(document.querySelector('[data-testid="editor-close"]'), 'one press, one thing: the note stays').not.toBeNull()
+    expect(document.querySelector('[data-testid="note-menu"]'), 'one press, one thing: the note stays').not.toBeNull()
     expect(errors).toEqual([])
   })
 
   it('offers a way to close the note beside the note itself', async () => {
-    // v0.0.16 added a **close** button and the tester still reported "there is no button to close a file from the
-    // editor" — because it sat up in the sidebar toolbar among the tree's own actions, far from the page of text they
-    // were looking at. A control belongs where the thing it acts on is.
+    // A control belongs where the thing it acts on is: close sits in the note's own menu, above the text.
     scenario.current = 'vault'
     const { errors } = await start()
 
@@ -3677,20 +3723,15 @@ describe('the window mounts', () => {
     }, { timeout: 2000 })
     row.click()
 
-    const bar = await vi.waitFor(() => {
-      const el = document.querySelector('[data-testid="editor-close"]') as HTMLButtonElement | null
-      expect(el, 'the pane holding the note offers to close it').not.toBeNull()
-      return el!
-    }, { timeout: 2000 })
-    expect(bar.disabled).toBe(false)
-    expect(document.querySelector('.note-bar')?.textContent).toContain('inbox.md')
+    await vi.waitFor(() => expect(document.querySelector('[data-testid="note-menu"]')).not.toBeNull(), { timeout: 2000 })
+    expect(document.querySelector('[data-testid="note-name"]')?.textContent).toContain('inbox')
+    noteMenu()
+    const close = document.querySelector('[data-testid="editor-close"]') as HTMLButtonElement
+    expect(close, 'the pane holding the note offers to close it').not.toBeNull()
 
-    bar.click()
-    await vi.waitFor(() =>
-      expect((document.querySelector('[data-testid="close-note"]') as HTMLButtonElement).disabled).toBe(true),
-      { timeout: 2000 },
-    )
-    expect(document.querySelector('[data-testid="editor-close"]'), 'nothing open, nothing to close').toBeNull()
+    close.click()
+    await vi.waitFor(() => expect(document.querySelector('.cm > .cm-editor')).toBeNull(), { timeout: 2000 })
+    expect(document.querySelector('[data-testid="note-menu"]'), 'nothing open, nothing to close').toBeNull()
     expect(errors).toEqual([])
   })
 
@@ -3700,7 +3741,7 @@ describe('the window mounts', () => {
     widening.on = true
     const { errors } = await start()
 
-    const box = document.querySelector('input[type="search"]') as HTMLInputElement
+    const box = searchBox()
     box.value = 'grand'
     box.dispatchEvent(new Event('input', { bubbles: true }))
 
@@ -3730,7 +3771,7 @@ describe('the window mounts', () => {
     scenario.current = 'vault'
     const { errors } = await start()
 
-    const box = document.querySelector('input[type="search"]') as HTMLInputElement
+    const box = searchBox()
     box.value = 'grandmother'
     box.dispatchEvent(new Event('input', { bubbles: true }))
 
@@ -3886,7 +3927,7 @@ describe('the window mounts', () => {
     expect(asked()).toBe(1)
 
     // Typing a query…
-    const box = document.querySelector('input[type="search"]') as HTMLInputElement
+    const box = searchBox()
     box.value = 'kumquat'
     box.dispatchEvent(new Event('input', { bubbles: true }))
     await vi.waitFor(() => expect(document.querySelector('.hit-path')).not.toBeNull(), { timeout: 2000 })
@@ -3914,7 +3955,7 @@ describe('the window mounts', () => {
     const { errors } = await start()
     await vi.waitFor(() => expect(commands).toContain('prepare_reranker'), { timeout: 2000 })
 
-    const box = document.querySelector('input[type="search"]') as HTMLInputElement
+    const box = searchBox()
     box.value = 'kaffee'
     box.dispatchEvent(new Event('input', { bubbles: true }))
     await vi.waitFor(
@@ -3923,7 +3964,7 @@ describe('the window mounts', () => {
     )
 
     expect(searchCalls.map((call) => call.rerank), 'retrieval first, then the ranking step').toEqual([false, true])
-    const paths = [...document.querySelectorAll('.hit-path')].map((el) => el.textContent)
+    const paths = [...document.querySelectorAll('.hit-path')].map((el) => el.getAttribute('data-path'))
     expect(paths, 'the reordered list replaces the first one').toEqual(['bills.md', 'coffee.md'])
     expect(document.querySelector('[data-testid="hit-rerank"]')?.textContent).toContain('moved up from #2')
     // The figures run with the rows: the model's own scores, highest first.
@@ -3935,10 +3976,10 @@ describe('the window mounts', () => {
     const asked = searchCalls.length
     const toggle = () => document.querySelector('[data-testid="rerank-toggle"]') as HTMLButtonElement
     toggle().click()
-    await vi.waitFor(() => expect([...document.querySelectorAll('.hit-path')].map((el) => el.textContent)).toEqual(['coffee.md', 'bills.md']))
+    await vi.waitFor(() => expect([...document.querySelectorAll('.hit-path')].map((el) => el.getAttribute('data-path'))).toEqual(['coffee.md', 'bills.md']))
     expect(toggle().textContent?.trim()).toBe('show the reordered list')
     toggle().click()
-    await vi.waitFor(() => expect([...document.querySelectorAll('.hit-path')].map((el) => el.textContent)).toEqual(['bills.md', 'coffee.md']))
+    await vi.waitFor(() => expect([...document.querySelectorAll('.hit-path')].map((el) => el.getAttribute('data-path'))).toEqual(['bills.md', 'coffee.md']))
     expect(searchCalls.length, 'both lists were already here').toBe(asked)
     expect(errors).toEqual([])
   })
@@ -3949,7 +3990,7 @@ describe('the window mounts', () => {
     rerankStub.on = true
     const { errors } = await start()
 
-    const box = document.querySelector('input[type="search"]') as HTMLInputElement
+    const box = searchBox()
     box.value = 'kaffee'
     box.dispatchEvent(new Event('input', { bubbles: true }))
     await vi.waitFor(() => expect(document.querySelectorAll('.hit-path').length).toBe(2), { timeout: 2000 })
@@ -3976,10 +4017,7 @@ describe('the window mounts', () => {
     await vi.waitFor(() => expect(commands).toContain('embeddings_status'), { timeout: 2000 })
     modelStatus.current = { provider: null, modelId: null, present: null, bytesTotal: null }
 
-    const menu = document.querySelector('select.recents') as HTMLSelectElement
-    expect(menu).not.toBeNull()
-    menu.value = 'D:\\other'
-    menu.dispatchEvent(new Event('change', { bubbles: true }))
+    openRecentFolder('D:\\other')
 
     // B answers at once from its own settings file, so the bar reads *off* — and A's answer, asked about a folder that
     // is no longer on screen, is still in flight. It lands after this point: without the guard it overwrites B with

@@ -13,9 +13,8 @@ describe('statusItem', () => {
   it('says there is no folder before saying anything about an index', () => {
     expect(statusItem({ ...quiet, vaultOpen: false })).toEqual({ text: 'No folder open', tone: 'off' })
   })
-  it('turns np counters into a percentage, and draws no number without them', () => {
-    expect(statusItem({ ...quiet, status: { text: 'embedding 3/12 chunks', tone: 'busy', progress: { done: 3, total: 12, memberIndex: 0, memberCount: 1 } } }).text).toBe('Indexing 25 %')
-    expect(statusItem({ ...quiet, status: { text: 'scanning…', tone: 'busy' } }).text).toBe('Indexing…')
+  it('says what np says while it works', () => {
+    expect(statusItem({ ...quiet, status: { text: 'embedding 3/12 chunks', tone: 'busy', progress: { done: 3, total: 12, memberIndex: 0, memberCount: 1 } } })).toEqual({ text: 'embedding 3/12 chunks', tone: 'busy' })
   })
   it('asks for an answer before counting waiting notes', () => {
     expect(statusItem({ ...quiet, needsAnswer: true, awaitingIndex: 2 }).text).toBe('Needs your answer')

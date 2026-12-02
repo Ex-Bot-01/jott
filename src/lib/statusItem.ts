@@ -20,15 +20,10 @@ export interface ItemFacts {
 export function statusItem(facts: ItemFacts): { text: string; tone: ItemTone } {
   if (facts.npMissing) return { text: 'np not found', tone: 'warn' }
   if (!facts.vaultOpen) return { text: 'No folder open', tone: 'off' }
-  if (facts.status?.tone === 'busy') {
-    const progress = facts.status.progress
-    if (progress && progress.total !== null && progress.total > 0) {
-      return { text: `Indexing ${Math.min(100, Math.round((progress.done / progress.total) * 100))} %`, tone: 'busy' }
-    }
-    return { text: 'Indexing…', tone: 'busy' }
-  }
+  // np's own words while it works ("embedding 3/12 chunks"): they already carry the count, and they are what the log says.
+  if (facts.status?.tone === 'busy') return { text: facts.status.text, tone: 'busy' }
   if (facts.needsAnswer) return { text: 'Needs your answer', tone: 'warn' }
-  if (facts.status?.tone === 'warn') return { text: 'Index behind', tone: 'warn' }
+  if (facts.status?.tone === 'warn') return { text: facts.status.text, tone: 'warn' }
   if (facts.awaitingIndex > 0) {
     return { text: facts.awaitingIndex === 1 ? '1 note not indexed' : `${facts.awaitingIndex} notes not indexed`, tone: 'warn' }
   }

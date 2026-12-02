@@ -7,8 +7,10 @@
  */
 
 export type Shortcut =
-  | 'today'
-  | 'today-note'
+  | 'palette'
+  | 'commands'
+  | 'toggle-sidebar'
+  | 'close-note'
   | 'new-note'
   | 'new-folder'
   | 'rename'
@@ -33,9 +35,9 @@ export function shortcutFor(event: KeyLike): Shortcut | null {
         return 'new-folder'
       case 'd':
         return 'diagnostics'
-      // Ctrl+Shift+T: today's daily note, caret at its end — somewhere to write a passing thought from any screen.
-      case 't':
-        return 'today-note'
+      // Ctrl+Shift+P: the palette, already listing commands.
+      case 'p':
+        return 'commands'
       default:
         return null
     }
@@ -43,9 +45,13 @@ export function shortcutFor(event: KeyLike): Shortcut | null {
   switch (key) {
     case 'n':
       return 'new-note'
-    // Ctrl+T: back to today's tasks, which is closing the note — the start page is what an empty pane shows.
-    case 't':
-      return 'today'
+    // Ctrl+P is the palette. Ctrl+K stays the editor's link key, which is what markdown editors agree on.
+    case 'p':
+      return 'palette'
+    case '\\':
+      return 'toggle-sidebar'
+    case 'w':
+      return 'close-note'
     case 'r':
       return 'rename'
     case 'f':
@@ -71,6 +77,8 @@ export function shortcutFor(event: KeyLike): Shortcut | null {
  *  the screen — but it must not close the note someone is writing, which is why the tester's new close button and
  *  this key share one rule rather than two. */
 export function escapeAction(facts: {
+  /** The palette: the topmost thing whenever it is open. */
+  paletteOpen?: boolean
   menuOpen: boolean
   settingsOpen: boolean
   aboutOpen: boolean
@@ -79,10 +87,11 @@ export function escapeAction(facts: {
   drawerOpen: boolean
   noteOpen: boolean
   typing: boolean
-}): 'menu' | 'settings' | 'about' | 'dialog' | 'drawer' | 'note' | 'nothing' {
+}): 'palette' | 'menu' | 'settings' | 'about' | 'dialog' | 'drawer' | 'note' | 'nothing' {
   // Every overlay in the window is a fact here, not a handler of its own. Two components each listening on `window`
   // for Escape means one press dismisses several things — and because this function did not know About or the dialogs
   // existed, it went on to answer "close the note" behind them. One press, one thing, topmost first, decided once.
+  if (facts.paletteOpen) return 'palette'
   if (facts.menuOpen) return 'menu'
   // The panel covers the editor and the drawer both, so it goes first; it is also the one thing a person opens
   // deliberately and closes by reaching for Escape out of habit.

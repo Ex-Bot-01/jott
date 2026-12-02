@@ -38,13 +38,19 @@ describe('the modified keys', () => {
     expect(shortcutFor(key({ metaKey: true, shiftKey: true, key: 'd' }))).toBe('diagnostics')
   })
 
-  it('opens today’s note on Ctrl+Shift+T', () => {
-    expect(shortcutFor(key({ ctrlKey: true, shiftKey: true, key: 'T' }))).toBe('today-note')
+  it('opens the palette on Ctrl+P, and in command mode with Shift', () => {
+    expect(shortcutFor(key({ ctrlKey: true, key: 'p' }))).toBe('palette')
+    expect(shortcutFor(key({ ctrlKey: true, shiftKey: true, key: 'P' }))).toBe('commands')
   })
 
-  it('takes Ctrl+T back to today', () => {
-    expect(shortcutFor(key({ ctrlKey: true, key: 't' }))).toBe('today')
-    expect(shortcutFor(key({ key: 't' }))).toBeNull()
+  it('hides the sidebar on Ctrl+\\ and closes the note on Ctrl+W', () => {
+    expect(shortcutFor(key({ ctrlKey: true, key: '\\' }))).toBe('toggle-sidebar')
+    expect(shortcutFor(key({ ctrlKey: true, key: 'w' }))).toBe('close-note')
+  })
+
+  it('no longer binds the daily note’s keys', () => {
+    expect(shortcutFor(key({ ctrlKey: true, key: 't' }))).toBeNull()
+    expect(shortcutFor(key({ ctrlKey: true, shiftKey: true, key: 'T' }))).toBeNull()
   })
 
   it('does not read Ctrl+Shift+N as Ctrl+N', () => {
@@ -89,6 +95,7 @@ describe('the bare keys', () => {
   /** Escape is the key people reach for to make something go away, and several things can be "something". */
   describe('what Escape is for', () => {
     it('dismisses the topmost thing first, and closes the note only when nothing covers it', () => {
+      expect(escapeAction({ paletteOpen: true, menuOpen: true, settingsOpen: false, aboutOpen: false, dialogOpen: false, drawerOpen: true, noteOpen: true, typing: true })).toBe('palette')
       expect(escapeAction({ menuOpen: true, settingsOpen: false, aboutOpen: false, dialogOpen: false, drawerOpen: true, noteOpen: true, typing: false })).toBe('menu')
       expect(escapeAction({ menuOpen: false, settingsOpen: false, aboutOpen: false, dialogOpen: false, drawerOpen: true, noteOpen: true, typing: false })).toBe('drawer')
       expect(escapeAction({ menuOpen: false, settingsOpen: false, aboutOpen: false, dialogOpen: false, drawerOpen: false, noteOpen: true, typing: false })).toBe('note')

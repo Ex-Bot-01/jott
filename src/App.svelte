@@ -1,18 +1,25 @@
 <script lang="ts">
-  // The window: tree on the left, note in the middle, one line about the index along the bottom (§9).
+  // The window: a slim sidebar with the tree, the note filling the rest, and everything else out of the way until it
+  // is asked for — the palette (Ctrl+P), a prompt, the status popover, a toast in the corner.
   // Everything factual here came from a command or an event; the decisions live in the tested modules
   // (`tree.ts`, `saveState.ts`, `statusLine.ts`) and in `jott-core`.
 
   import { onDestroy, onMount } from 'svelte'
-  import About from './lib/About.svelte'
   import Settings from './lib/Settings.svelte'
   import VersionsPanel from './lib/VersionsPanel.svelte'
   import { canRestore, type HistoryAction } from './lib/history'
   import Diagnostics from './lib/Diagnostics.svelte'
-  import Tree from './lib/Tree.svelte'
   import Editor from './lib/Editor.svelte'
-  import Today from './lib/Today.svelte'
-  import StatusLine from './lib/StatusLine.svelte'
+  import Sidebar from './lib/Sidebar.svelte'
+  import TopBar from './lib/TopBar.svelte'
+  import Palette from './lib/Palette.svelte'
+  import Prompt, { type Dialog } from './lib/Prompt.svelte'
+  import StatusPopover from './lib/StatusPopover.svelte'
+  import Toast from './lib/Toast.svelte'
+  import EmptyState from './lib/EmptyState.svelte'
+  import { commandList, type CommandId } from './lib/palette'
+  import { loadRecent, pushRecent, renameRecent, saveRecent, whenChanged } from './lib/recent'
+  import { saveWord, statusItem } from './lib/statusItem'
   import {
   actionsFor,
   flattenTree,
@@ -27,22 +34,7 @@
 } from './lib/tree'
   import type { TreeAction } from './lib/tree'
   import { bareKeyFor, escapeAction, isTypingTarget, shortcutFor } from './lib/shortcuts'
-  import {
-    emptySearchSentence,
-    hitSuffix,
-    largestMove,
-    moveSentence,
-    rerankMove,
-    rerankSentence,
-    resultsHeadline,
-    searchCaveat,
-    searchIsCurrent,
-    semanticEmptySentence,
-    suggestPrefix,
-    wideningSentence,
-  } from './lib/searchState'
-  import { markTerms } from './lib/highlight'
-  import { figuresNote, rerankTitle, rowFigures, rowLabel, scoreTitleFor } from './lib/scoreLabel'
+  import { searchIsCurrent } from './lib/searchState'
   import { consentSentence, modelReadySentence, statusFor, type Status } from './lib/statusLine'
   import { cardSentences } from './lib/consentHelp'
   import { createBlocked } from './lib/createHere'
@@ -73,8 +65,6 @@
 
   let registry = $state<RegistryInfo | null>(null)
   let listing = $state<VaultListing | null>(null)
-  /** Bumped on every re-list, which is what follows np indexing something: the start page reads its tasks again. */
-  let todaySignal = $state(0)
   /** Open folders, for this run of the app (§9). A `Set` that gets replaced rather than mutated. */
   let openFolders = $state<Set<string>>(new Set())
   let selected = $state<string | null>(null)
@@ -173,7 +163,6 @@
   let modelReady = $state<FetchedRecord | null>(null)
   /** Somebody answered "don't notify". Held for the run: a refusal is not a question to repeat. */
   let notifyRefused = $state(false)
-  let showAbout = $state(false)
   let aboutLoading = $state(false)
 
   /** The diagnostics drawer. Its rows accumulate from launch rather than from the moment it opens: the question
@@ -339,18 +328,8 @@
   let rerankerInstalling = $state(false)
   let searchTimer: ReturnType<typeof setTimeout> | undefined
 
-  /** `folder` is where a new note or folder lands; `rel` is what is being moved. */
-  let dialog = $state<{
-    kind: 'new' | 'rename' | 'folder' | 'move'
-    value: string
-    folder?: string
-    /** Why this cannot be done yet, in words. Set when a note or folder is asked for with no folder open: the dialog
-     *  stays up with what was typed, and submitting sends nothing rather than collecting a refusal nobody sees. */
-    blocked?: string | null
-    rel?: string
-    /** The move dialog's second half: a destination that does not exist yet. */
-    newFolder?: string
-  } | null>(null)
+  /** The question on screen, if any: new note, new folder, rename, move (`Prompt.svelte`). */
+  let dialog = $state<Dialog | null>(null)
   /** A refusal about the dialog itself, shown inside it: "that name walks out of the folder" is not a backend
    *  failure and must not look like one — and it is useless if the dialog has already closed. */
   let dialogSaid = $state<string | null>(null)
@@ -359,7 +338,52 @@
   let menu = $state<{ rel: string | null; x: number; y: number } | null>(null)
   /** Bumped to ask the editor to write its buffer now (Ctrl+S with focus outside it). */
   let saveSignal = $state(0)
-  let searchBox = $state<HTMLInputElement | null>(null)
+  /** The palette (Ctrl+P): search and commands in one box. */
+  let paletteOpen = $state(false)
+  /** The status popover at the foot of the sidebar, the folder menu above the tree, and the note's ⋯ menu. */
+  let statusOpen = $state(false)
+  let vaultMenuOpen = $state(false)
+  let noteMenuOpen = $state(false)
+  /** Which section Settings shows first; `about` when it was opened as About. */
+  let settingsSection = $state<string | null>(null)
+  const SIDEBAR_KEY = 'jott.sidebarHidden'
+  let sidebarHidden = $state(typeof localStorage !== 'undefined' && localStorage.getItem(SIDEBAR_KEY) === '1')
+  function toggleSidebar() {
+    sidebarHidden = !sidebarHidden
+    try {
+      localStorage.setItem(SIDEBAR_KEY, sidebarHidden ? '1' : '0')
+    } catch {
+      // No storage: the choice lasts this run.
+    }
+  }
+  /** Notes opened in this folder, newest first, for the empty pane. */
+  let recentList = $state<string[]>([])
+  $effect(() => {
+    const vault = listing?.vault ?? null
+    recentList = vault ? loadRecent(layoutStore, vault) : []
+  })
+  function remember(rel: string) {
+    const vault = listing?.vault
+    if (!vault) return
+    recentList = pushRecent(recentList, rel)
+    saveRecent(layoutStore, vault, recentList)
+  }
+  function rememberMove(from: string, to: string) {
+    const vault = listing?.vault
+    if (!vault) return
+    recentList = renameRecent(recentList, from, to)
+    saveRecent(layoutStore, vault, recentList)
+  }
+  /** The recent list as the empty pane shows it: notes that still exist, with when each was last changed. */
+  const recentShown = $derived(
+    recentList
+      .map((rel) => listing?.nodes.find((node) => node.rel === rel))
+      .filter((node): node is NonNullable<typeof node> => node !== undefined)
+      .map((node) => ({ rel: node.rel, when: whenChanged(node.mtimeMs ?? null, Date.now()) })),
+  )
+  /** Backend warnings and offers the person already closed, so a re-list does not bring them back. */
+  let dismissedWarnings = $state<Set<string>>(new Set())
+  let offerDismissed = $state(false)
   /** The tree, so closing a note has somewhere to put the focus. Focusable with -1 rather than a tab stop: it is a
    *  destination for the keyboard, not another thing to tab through on the way to a note. */
   let treeHost = $state<HTMLElement | undefined>()
@@ -478,7 +502,6 @@
   async function refresh() {
     const next = await call(ipc.listVault)
     listing = next
-    todaySignal += 1
     void askOffer()
     void askModel()
   }
@@ -665,6 +688,8 @@
     if (!content) return
     note = content
     selected = rel
+    remember(rel)
+    paletteOpen = false
     // One place decides this. The tree row click was a second writer and could not cover the paths that do not go
     // through it — opening a hit from the search results kept a folder as the destination while a note from anywhere
     // was on screen, which is exactly the tooltip-versus-button disagreement.
@@ -718,16 +743,17 @@
     aboutLoading = false
   }
 
+  /** About is a section of Settings. */
   async function openAbout() {
-    showAbout = true
-    await loadAbout()
+    await openSettings('about')
   }
 
   async function openDiagnostics() {
     // About goes away as the drawer arrives. The drawer is a row of the window rather than an overlay, so a panel left
     // open would sit over it behind a dimming scrim — over the rows the person pressed the button to read. One thing on
     // screen at a time, and the way back is Ctrl+Shift+D either way.
-    showAbout = false
+    showSettings = false
+    paletteOpen = false
     showDiagnostics = true
     void loadAbout()
     // Asked again every time it opens. The queue and the counts are facts about right now, and a drawer stuck on
@@ -760,18 +786,24 @@
         // One press, one thing dismissed, topmost first — the order lives in `escapeAction`, where it is tested.
         // Closing a note while a menu still covers the vault reads as throwing work away to hide an overlay.
         const step = escapeAction({
-          menuOpen: menu !== null,
+          paletteOpen,
+          menuOpen: menu !== null || statusOpen || vaultMenuOpen || noteMenuOpen,
           settingsOpen: showSettings,
-          aboutOpen: showAbout,
+          aboutOpen: false,
           // Both kinds of asking count: a rename dialog and the trash confirmation are dismissed the same way.
           dialogOpen: dialog !== null || confirmDelete !== null || showVersions,
           drawerOpen: showDiagnostics,
           noteOpen: selected !== null,
           typing: isTypingTarget(event.target),
         })
-        if (step === 'menu') menu = null
+        if (step === 'palette') paletteOpen = false
+        else if (step === 'menu') {
+          menu = null
+          statusOpen = false
+          vaultMenuOpen = false
+          noteMenuOpen = false
+        }
         else if (step === 'settings') showSettings = false
-        else if (step === 'about') showAbout = false
         else if (step === 'dialog') {
           // The dialog's own refusal, not the note's: cancelling "Move to…" must leave what was open behind it open.
           dialog = null
@@ -797,17 +829,20 @@
         else await openDiagnostics()
         return
       }
-      if (shortcut === 'search') {
-        searchBox?.focus()
-        searchBox?.select()
+      if (shortcut === 'search' || shortcut === 'palette') {
+        openPalette()
         return
       }
-      if (shortcut === 'today') {
+      if (shortcut === 'commands') {
+        openPalette('>')
+        return
+      }
+      if (shortcut === 'toggle-sidebar') {
+        toggleSidebar()
+        return
+      }
+      if (shortcut === 'close-note') {
         closeNote()
-        return
-      }
-      if (shortcut === 'today-note') {
-        await openTodayNote()
         return
       }
       if (shortcut === 'new-note') createInToolbar('new')
@@ -823,6 +858,95 @@
       event.preventDefault()
       runAction(bare)
     }
+  }
+
+  /** Open the palette. `>` starts it in command mode; otherwise it keeps the last query, selected. */
+  function openPalette(start: string | null = null) {
+    if (start !== null && start !== searchQuery) {
+      searchQuery = start
+      onQueryInput()
+    }
+    menu = null
+    statusOpen = false
+    paletteOpen = true
+  }
+
+  const commands = $derived(
+    commandList({
+      vaultOpen: listing !== null,
+      noteEditable: selected !== null && !selectedIsGenerated && !(note?.readonly ?? false),
+      noteOpen: selected !== null,
+      versionsOn: historyState?.enabled ?? false,
+      canAllowEmbeddings: cardCanAllow || consent !== null || (embeddingsOffer !== null && awaitingEmbed > 0),
+      recents: recents.map((path) => ({ path, name: basename(path) })),
+    }),
+  )
+
+  /** A command chosen in the palette. Each one is the same function a button, a menu or a key would call. */
+  function runCommand(id: CommandId) {
+    paletteOpen = false
+    if (id.startsWith('recent:')) {
+      void openRecent(id.slice('recent:'.length))
+      return
+    }
+    switch (id) {
+      case 'new-note':
+        createInToolbar('new')
+        return
+      case 'new-folder':
+        createInToolbar('folder')
+        return
+      case 'rename':
+      case 'move':
+      case 'delete':
+        runAction(id, selected)
+        return
+      case 'close':
+        closeNote()
+        return
+      case 'versions':
+        void openVersions()
+        return
+      case 'toggle-sidebar':
+        toggleSidebar()
+        return
+      case 'open-folder':
+        void pickFolder()
+        return
+      case 'settings':
+        void openSettings()
+        return
+      case 'about':
+        void openAbout()
+        return
+      case 'diagnostics':
+        void openDiagnostics()
+        return
+      case 'index-now':
+        void indexNow()
+        return
+      case 'allow-embeddings':
+        void setEmbeddings(true)
+        return
+    }
+  }
+
+  /** Submit the question on screen: create, rename or move, as the dialog says. */
+  function submitDialog() {
+    const value = dialog?.value.trim() ?? ''
+    if (!value || !dialog) return
+    // Nowhere to put it: keep the name, keep the card, send nothing. The sentence on the card is the whole answer.
+    if (dialog.blocked) return
+    if (dialog.kind === 'new') void createNote(value, dialog.folder ?? '')
+    else if (dialog.kind === 'folder') void createFolder(prefixed(dialog, value))
+    else if (dialog.kind === 'move' && dialog.rel) void moveEntry(dialog.rel, moveTo(dialog.rel, value))
+    else void renameEntry(value)
+  }
+
+  function cancelDialog() {
+    dialog = null
+    confirmDelete = null
+    dialogSaid = null
   }
 
   /** One place turns an intention into a dialog or a command, whether it came from the menu, a button or a key. */
@@ -1002,17 +1126,6 @@
     results = ownOrder ? retrievalResults : (rerankedResults ?? retrievalResults)
   }
 
-  /** The "match word beginnings" toggle. Saving and re-running are both immediate: someone flipping it wants to see
-   * what changes about *this* query, and a 250 ms debounce would read as the click having done nothing. */
-  function togglePrefix(event: Event) {
-    prefixOn = (event.currentTarget as HTMLInputElement).checked
-    savePrefix(typeof localStorage === 'undefined' ? null : localStorage, prefixOn)
-    // Back to the box afterwards: shortcuts stand down while focus is in any input, so a person who flips this and
-    // then presses Ctrl+S would otherwise find the save key ignored.
-    searchBox?.focus()
-    if (searchQuery.trim()) void runSearch()
-  }
-
   /** The panel's *how search matches* choice. Saved and re-run at once, for the same reason as the toggle: someone
    *  changing a search setting wants to see what it does to the query in the box, not to the next one they type. */
   function chooseMode(mode: SearchMode) {
@@ -1076,8 +1189,12 @@
     if (done && searchQuery.trim()) void runSearch()
   }
 
-  async function openSettings() {
+  async function openSettings(section: string | null = null) {
+    settingsSection = section
     showSettings = true
+    paletteOpen = false
+    statusOpen = false
+    void loadAbout()
     // Read what note-processor has recorded when the panel opens rather than trusting an older card: this is the
     // place somebody comes to find out what is switched on, and the file may have been edited since we last looked.
     void readConsentHelp()
@@ -1256,6 +1373,7 @@
     // note is still where it was — `problem` already carries the sentence about why.
     if (moved === null) return
     dialog = null
+    rememberMove(from, to)
     await refresh()
     if (selected === from) selected = to
   }
@@ -1289,6 +1407,7 @@
     }
     dialog = null
     dialogSaid = null
+    rememberMove(rel, plan.to)
     await refresh()
     if (selected === rel) selected = plan.to
   }
@@ -1309,29 +1428,9 @@
     }
   }
 
-  let caretToEnd = $state<{ rel: string; token: number } | null>(null)
-
-  /** Ctrl+Shift+T: today's daily note (made now if it does not exist yet), with the caret at its end. */
-  async function openTodayNote() {
-    if (listing === null) return
-    const opened = await call(() => ipc.openToday(localDay()))
-    if (!opened) return
-    if (opened.created) scheduleRelist()
-    // Asked for before the note opens, so the editor finds the request waiting when its view is built.
-    caretToEnd = { rel: opened.rel, token: (caretToEnd?.token ?? 0) + 1 }
-    if (selected !== opened.rel) await openNote(opened.rel)
-  }
-
   /** What `+ note` offers in `folder` before anyone types: Enter takes it, typing replaces it (`suggestNoteName`). */
   function suggestedName(folder: string): string {
-    return suggestNoteName((listing?.nodes ?? []).map((node) => node.rel), folder, localDay())
-  }
-
-  /** The dialog's field takes the caret as it opens, with what is in it selected — so a suggested name is one Enter
-   *  away and anything typed replaces it, and nobody has to click into the box first. */
-  function focusField(node: HTMLInputElement) {
-    node.focus()
-    node.select()
+    return suggestNoteName((listing?.nodes ?? []).map((node) => node.rel), folder, localDay(), false)
   }
 
   async function createNote(typed: string, folder: string) {
@@ -1369,6 +1468,7 @@
     notice = outcome.incomingLinks.length
       ? `renamed · ${outcome.incomingLinks.length} note${outcome.incomingLinks.length === 1 ? '' : 's'} still refer${outcome.incomingLinks.length === 1 ? 's' : ''} to the old name`
       : 'renamed'
+    rememberMove(from, to)
     selected = to
     await refresh()
   }
@@ -1522,361 +1622,72 @@
   onclick={() => (menu = null)}
 />
 
-<main class="window" class:dragging={draggingSide} style="--side: {sidePx}px">
-  <aside class="side">
-    <header class="vault">
-      {#if vaultName}
-        <span class="vault-name" title={listing?.vault}>{vaultName}</span>
-        <button type="button" onclick={() => void pickFolder()}>Open…</button>
-        {#if recents.length > 0}
-          <!-- The registry has kept a list of folders since Task 6 and showed none of it. Reopening yesterday's
-               notes was a dialog tour; now it is a click. -->
-          <select
-            class="recents"
-            aria-label="Recent folders"
-            onchange={(event) => void openRecent(event.currentTarget.value)}
-            value=""
-          >
-            <option value="" disabled>recent…</option>
-            {#each recents as folder (folder)}
-              <option value={folder}>{basename(folder)}</option>
-            {/each}
-          </select>
-        {/if}
-      {:else}
-        <button type="button" onclick={() => void pickFolder()}>Open a folder</button>
-      {/if}
-      <button
-        type="button"
-        aria-label="Settings"
-        title="How search matches, and whether embeddings may download (Ctrl+,)"
-        onclick={() => void openSettings()}
-      >
-        Settings
-      </button>
-      <button
-        type="button"
-        class="about"
-        aria-label="About Jott"
-        title="Versions, which np this is running, and where the files are"
-        onclick={() => void openAbout()}
-      >
-        About
-      </button>
-    </header>
+<main class="window" class:dragging={draggingSide} class:no-side={sidebarHidden} style="--side: {sidePx}px">
+  {#if !sidebarHidden}
+    <Sidebar
+      {vaultName}
+      vaultPath={listing?.vault ?? null}
+      {recents}
+      {rows}
+      open={openFolders}
+      {selected}
+      {selectedFolder}
+      destinationLabel={destination.label}
+      item={statusItem({
+        vaultOpen: listing !== null,
+        npMissing: npMissing !== null,
+        status,
+        awaitingIndex,
+        needsAnswer: consent !== null || cardLines.length > 0,
+      })}
+      {status}
+      bind:treeHost
+      bind:vaultMenu={vaultMenuOpen}
+      ontoggle={toggleFolder}
+      onselect={(rel) => void openNote(rel)}
+      onselectfolder={(rel) => (selectedFolder = rel)}
+      onmenu={openMenu}
+      onnewnote={() => createInToolbar('new')}
+      onnewfolder={() => createInToolbar('folder')}
+      onsearch={() => openPalette()}
+      onopenfolder={() => void pickFolder()}
+      onrecent={(path) => void openRecent(path)}
+      onsettings={() => void openSettings()}
+      onabout={() => void openAbout()}
+      onstatus={() => (statusOpen = !statusOpen)}
+      onhide={toggleSidebar}
+    />
 
-    {#if problem}
-      <!-- Refusals go where the eyes already are: above the tools, beside whatever was just pressed. At v0.0.16 this
-           sentence existed and did render — below the tree in the sidebar, under whatever the walk had warned about —
-           which on a first run meant beneath an empty list, and on every run meant somewhere other than the dialog
-           that had just closed itself. -->
-      <p class="warn" role="alert" data-testid="global-problem">{problem}</p>
-    {/if}
-
-    <div class="tools">
-      <input
-        bind:this={searchBox}
-        type="search"
-        placeholder="Search this vault (Ctrl+F)"
-        bind:value={searchQuery}
-        oninput={onQueryInput}
-        aria-label="Search the vault"
-      />
-      <span class="tool-buttons">
-        <!-- The destination is in the tooltip because it used to be a secret: both of these always meant the vault root,
-             whatever had just been clicked. -->
-        <button
-          type="button"
-          title="Today's tasks (Ctrl+T)"
-          data-testid="toolbar-today"
-          disabled={listing === null}
-          onclick={closeNote}
-        >
-          today
-        </button>
-        <button
-          type="button"
-          title="New note in {destination.label} (Ctrl+N)"
-          data-testid="toolbar-new-note"
-          onclick={() => createInToolbar('new')}
-        >
-          + note
-        </button>
-        <button
-          type="button"
-          title="New folder in {destination.label} (Ctrl+Shift+N)"
-          data-testid="toolbar-new-folder"
-          onclick={() => createInToolbar('folder')}
-        >
-          + folder
-        </button>
-        <button
-          type="button"
-          title="Rename this note"
-          disabled={selected === null || selectedIsGenerated}
-          onclick={() => selected && (dialog = { kind: 'rename', value: selected })}
-        >
-          rename
-        </button>
-        <button
-          type="button"
-          title="Move this note to the trash"
-          disabled={selected === null || selectedIsGenerated}
-          onclick={() => (confirmDelete = selected)}
-        >
-          delete
-        </button>
-        <!-- A word, not a ×: an icon button in a toolbar of words reads as decoration, and "close what?" is exactly
-             the question a tester had to ask out loud. -->
-        <button
-          type="button"
-          data-testid="close-note"
-          title="Stop looking at this note (Escape). Nothing is written by closing it."
-          disabled={selected === null}
-          onclick={closeNote}
-        >
-          close
-        </button>
-      </span>
-    </div>
-
-    {#if results}
-      {@const caveat = searchCaveat(results, results.hits.length)}
-      {@const widened = wideningSentence(results)}
-      {@const ranked = rerankSentence((rerankedResults ?? results).rerank ?? null, rerankOn, reranking)}
-      {@const moved = rerankedResults ? moveSentence(largestMove(rerankedResults.hits)) : null}
-      <ul class="results">
-        {#if results.hits.length === 0}
-          <!-- An empty list is two different facts and only one of them is about the words. np 0.4.0 answers
-               `indexed` and settles it (note-processor#5); behind that, the sentence comes from what the tree's own
-               markers know — never from silence. -->
-          <li class="none">
-            {searchMode === 'semantic'
-              ? semanticEmptySentence(results, searchQuery.trim())
-              : emptySearchSentence(results, searchQuery.trim(), awaitingIndex)}
-            {#if results.offline}(np is offline — keyword search only){/if}
-            {#if suggestPrefix(results, searchQuery.trim(), prefixOn || prefixOnce)}
-              <!-- np says this folder is indexed and the whole-word search found nothing, so widening is the one
-                   thing that can change the answer. Offered, never done silently: a widened search is a different
-                   question than the one that was typed (§4). -->
-              <button type="button" data-testid="widen-offer" onclick={widenThisSearch}>try matching word beginnings</button>
-            {/if}
-          </li>
-        {/if}
-        {#each results.hits as hit (hit.path)}
-        {@const figures = rowFigures(hit)}
-          <li>
-            <button
-              type="button"
-              aria-label={rowLabel({
-                path: hit.path,
-                snippet: hit.snippet,
-                score: hit.score,
-                cosine: hit.cosine,
-                matchedExactly: hit.matchedExactly,
-                rerankScore: hit.rerankScore,
-              })}
-              onclick={() => void openNote(hit.path, searchQuery.trim())}
-            >
-              <span class="hit-path">{hit.path}</span>
-              <span class="hit-snippet">
-                {#each markTerms(hit.snippet ?? '', searchQuery, prefixOn) as part, index}
-                  {#if part.matched}<mark>{part.text}</mark>{:else}{part.text}{/if}
-                {/each}
-              </span>
-              <span class="hit-numbers">
-                <!-- note-processor's own figure, unconverted. The tooltip is where it says what the number is, because
-                     every search UI is tempted to turn a ranking into "87% similar" and this one was asked for as a
-                     "similarity score". -->
-                {#if figures.rank !== null}
-                  <!-- The tooltip names *which* measurement this is, because np's `score` field holds three different
-                       ones depending on which half of search ran — a fused rank, the cosine, or negated bm25. -->
-                  <span class="hit-score" data-testid="hit-score" title={rerankTitle(hit) ?? `${scoreTitleFor(hit)}${figuresNote(hit)}`}>
-                    {figures.rank}
-                  </span>
-                {/if}
-                {#if figures.meaning !== null}
-                  <!-- Only rows where vectors actually ran get a meaning figure; np answers `cosine: null` otherwise,
-                       and "meaning 0" would describe a measurement nobody took. In meanings-only search this *is* the
-                       row's score, so it stands alone rather than appearing twice (`scoreLabel.ts`). -->
-                  <span class="hit-meaning" data-testid="hit-meaning" title={`${scoreTitleFor(hit)}${figuresNote(hit)}`}>
-                    {figures.meaning}
-                  </span>
-                {/if}
-              </span>
-              {#if hitSuffix(hit) !== null}
-                <!-- Which half of search reached this row. np marks a widened word match (`matched_exactly: false`),
-                     and a row that carries a cosine but no word test came out of the vector list — issue #25 gave that
-                     second case words, because drawn bare it looked like an exact-word match and its `meaning 0.72`
-                     invited a comparison the figures cannot support (note-processor#19). A row where np said neither
-                     stays unmarked: two absences are not a finding. -->
-                <span class="hit-kind">{hitSuffix(hit)}</span>
-              {/if}
-              {#if rerankMove(hit) !== null}
-                <!-- The ranking model's reorder, made visible: without it a row jumping from fourth to first looks like
-                     the search changing its mind. The raw score is np's number and goes in the tooltip, unconverted. -->
-                <span class="hit-kind" data-testid="hit-rerank" title="Where the search itself had put this note, before the ranking model reordered the top results">
-                  {rerankMove(hit)}
-                </span>
-              {/if}
-            </button>
-          </li>
-        {/each}
-        {#if resultsHeadline(results.hits.length)}
-          <!-- A count, not np's `mode` word: 0.3.1 answers "hybrid" for searches where only keywords ran. What
-               actually ran goes on its own line, in `searchCaveat`'s words or np's own sentence. -->
-          <li class="mode">
-            {resultsHeadline(results.hits.length)}{searching ? ' · searching…' : ''}
-            {#if widened}<span class="caveat">· {widened}</span>{/if}
-            {#if caveat}<span class="caveat">· {caveat}</span>{/if}
-            {#if ranked}<span class="caveat" data-testid="rerank-line" title={ranked.title ?? undefined}>· {ranked.text}{#if moved && !ownOrder}{` · ${moved}`}{/if}</span>{/if}
-            {#if moved && retrievalResults}
-              <!-- The reorder is only legible if the list it reordered can be seen. -->
-              <button type="button" class="order-toggle" data-testid="rerank-toggle" onclick={toggleOwnOrder}>
-                {ownOrder ? 'show the reordered list' : 'show the search’s own order'}
-              </button>
-            {/if}
-          </li>
-        {:else}
-          {#if caveat}<li class="mode quiet">{caveat}</li>{/if}
-          {#if searching}<li class="mode quiet">searching…</li>{/if}
-        {/if}
-      </ul>
-    {:else}
-      <div class="tree-host" bind:this={treeHost} tabindex="-1">
-        <Tree
-          {rows}
-          open={openFolders}
-          selected={selected}
-          ontoggle={toggleFolder}
-          onselect={(rel) => void openNote(rel)}
-          selectedFolder={selectedFolder}
-          onselectfolder={(rel) => (selectedFolder = rel)}
-          onmenu={openMenu}
-        />
-      </div>
-      {#if formatsNotice}
-        <!-- The sentence a folder of `.txt` and `.pdf` files deserves the first time it is opened, from the rows the walk
-             already produced. Without it the only "answer" is a search that finds nothing in a folder full of writing. -->
-        <p class="quiet formats" data-testid="formats-notice">{formatsNotice}</p>
-      {/if}
-    {/if}
-
-    {#if modelReady}
-      <div class="first-pass" data-testid="model-ready">
-        <span>{modelReadySentence(modelReady)}</span>
-        <button type="button" onclick={() => (modelReady = null)}>Dismiss</button>
-      </div>
-    {:else if cardLines.length > 0 && listing}
-      <!-- Consent was answered and note-processor still cannot embed. The old window said
-           `keyword-only: embeddings.provider is not set` and left it there; this says what Jott recorded, which
-           settings are missing, and where to say so (§4). -->
-      <div class="first-pass consent-card" data-testid="consent-card">
-        <div class="card-lines">
-          {#each cardLines as line (line)}
-            <p>{line}</p>
-          {/each}
-        </div>
-        <!-- One button, because one decision is on the table. What used to sit here — a block of TOML to paste, Copy,
-             Try again, a link into note-processor's issue tracker and the bare URL beneath it — was instructions for a
-             manual job that one press has done through the pipe since 0.5.x (note-processor#7). A tester counted it in
-             a screenshot and asked what any of it was for an ordinary user; the honest answer was: nothing. The detail
-             is one click away in Settings, where somebody who wants it is already looking for it. -->
-        <span class="buttons">
-          {#if cardCanAllow}
-            <button
-              type="button"
-              class="primary"
-              data-testid="consent-allow"
-              disabled={consentBusy}
-              onclick={() => void setEmbeddings(true)}
-            >
-              Allow the download
-            </button>
-          {:else if consentHelp?.gap === 'configUnreadable'}
-            <!-- The one state a button cannot fix: np will not rewrite a file it cannot parse. After editing it in
-                 another window, this is how the window finds out. -->
-            <button type="button" data-testid="consent-retry" onclick={() => void retryEmbeddings()}>Try again</button>
-          {/if}
-        </span>
-      </div>
-    {:else if listing && awaitingIndex > 0 && !selected}
-      <div class="first-pass">
-        <span>
-          {awaitingIndex === 1 ? '1 note is' : `${awaitingIndex} notes are`} not indexed yet, so search will
-          find nothing.
-        </span>
-        <button type="button" onclick={() => void indexNow()}>Index now</button>
-      </div>
-    {:else if listing && awaitingEmbed > 0 && !consent && embeddingsOffer}
-      <div class="first-pass" data-testid="embeddings-offer">
-        <span>
-          {awaitingEmbed === 1 ? '1 note is' : `${awaitingEmbed} notes are`} indexed but not embedded, so
-          search finds their words and not their meanings.
-        </span>
-        <button type="button" onclick={() => void setUpEmbeddings()}>Set up embeddings</button>
-      </div>
-    {/if}
-
-    <div class="warnings">
-      {#if npMissing}
-        <p class="np">
-          {npMissing.message}
-          <span class="hint">{npMissing.installHint}</span>
-        </p>
-      {/if}
-      {#each listing?.warnings ?? [] as warning (warning)}
-        <!-- Sentences from the backend, shown as written (§4). -->
-        <p class="warn">{warning}</p>
-      {/each}
-
-      {#if notice}
-        <p class="note-said" data-testid="notice">
-          {notice}
-          <button type="button" onclick={() => (notice = null)}>ok</button>
-        </p>
-      {/if}
-    </div>
-  </aside>
-
-  <!-- The width of the list is yours: drag this strip, nudge it with the arrow keys (Shift for a bigger step), or
-       double-click / Home for the default. It is its own focusable element rather than a hover trick because a handle
-       that only exists under a pointer is a handle the keyboard never finds. -->
-  <!-- The two a11y warnings are silenced deliberately, not to make noise go away. `role="separator"` plus
-       `tabindex="0"` plus `aria-valuenow/min/max` *is* the ARIA pattern for a split bar — a separator that is focusable
-       and carries a value — and Svelte's interactive-role list does not know `separator`, so it flags both the tabindex
-       and the listeners. The alternative roles it would accept (`slider`) describe a control over a number, not the
-       border between two panes, and would be read out wrongly by exactly the software this markup is written for. -->
-  <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-  <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-  <div
-    class="splitter"
-    role="separator"
-    aria-orientation="vertical"
-    tabindex="0"
-    aria-label="Sidebar width"
-    aria-valuemin={SIDE_MIN}
-    aria-valuemax={sideMax(viewport.w)}
-    aria-valuenow={sidePx}
-    title="Drag to resize the list · double-click or Home for the default width"
-    data-testid="sidebar-splitter"
-    onpointerdown={startSideDrag}
-    onpointermove={moveSideDrag}
-    onpointerup={endSideDrag}
-    onpointercancel={endSideDrag}
-    ondblclick={resetSide}
-    onkeydown={nudgeSide}
-  ></div>
+    <!-- The width of the list is yours: drag this strip, nudge it with the arrow keys (Shift for a bigger step), or
+         double-click / Home for the default. `role="separator"` with a value is the ARIA pattern for a split bar, which
+         Svelte's interactive-role list does not know — hence the two silenced warnings. -->
+    <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+    <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+    <div
+      class="splitter"
+      role="separator"
+      aria-orientation="vertical"
+      tabindex="0"
+      aria-label="Sidebar width"
+      aria-valuemin={SIDE_MIN}
+      aria-valuemax={sideMax(viewport.w)}
+      aria-valuenow={sidePx}
+      title="Drag to resize the list · double-click or Home for the default width"
+      data-testid="sidebar-splitter"
+      onpointerdown={startSideDrag}
+      onpointermove={moveSideDrag}
+      onpointerup={endSideDrag}
+      onpointercancel={endSideDrag}
+      ondblclick={resetSide}
+      onkeydown={nudgeSide}
+    ></div>
+  {/if}
 
   {#if menu !== null}
     <!-- A real menu, on the row that was clicked, offering only what `actionsFor` says can be done to it. -->
-    <div class="row-menu" style:left="{menu.x}px" style:top="{menu.y}px" role="menu" tabindex="-1">
+    <div class="row-menu card" style:left="{menu.x}px" style:top="{menu.y}px" role="menu" tabindex="-1">
       {#each actionsFor(menu.rel === null ? null : rows.find((row) => row.rel === menu?.rel) ?? null) as action (action)}
-        <button
-          type="button"
-          role="menuitem"
-          onclick={() => runAction(action, menu?.rel ?? null)}
-        >
+        <button type="button" role="menuitem" onclick={() => runAction(action, menu?.rel ?? null)}>
           {actionLabel(action)}
         </button>
       {:else}
@@ -1886,204 +1697,73 @@
   {/if}
 
   <section class="middle">
-
-    {#if downloadShown}
-      <!-- The tester asked, twice, for something they could not overlook: a 295 MB download had run with no bar,
-           no words, nothing. So this is a strip across the whole note pane, in bold, with np's own byte counts —
-           not another word in the corner that competes with five other facts. -->
-      <div class="download" role="status" data-testid="download-banner">
-        <span class="words">{downloadSentence(downloadShown)}</span>
-        {#if downloadShown.bytesTotal !== null}
-          <progress
-            data-testid="download-bar"
-            value={downloadShown.bytesDone}
-            max={downloadShown.bytesTotal}
-          ></progress>
-        {:else}
-          <!-- np did not announce a size, so nothing pretends to know one: a bar at zero would be a measurement
-               nobody took. A moving stripe says "bytes are arriving" and no more. -->
-          <span class="stripe" role="progressbar" aria-label="downloading the model"></span>
-        {/if}
-      </div>
+    {#if status?.tone === 'busy' && sidebarHidden}
+      <!-- With the sidebar hidden, the edge of the page is where work in progress shows. -->
+      <div class="edge" aria-hidden="true"></div>
     {/if}
-    {#if rerankDownloadShown}
-      <!-- The ranking model's download, on the main screen as the embedding model's is (issue #34): before this it was
-           a line inside Settings, so 606 MB arrived with nothing to say so where anybody was looking. -->
-      <div class="download" role="status" data-testid="rerank-download">
-        <span class="words">{rerankDownloadShown.line}</span>
-        {#if rerankDownloadShown.done !== null && rerankDownloadShown.total !== null}
-          <progress value={rerankDownloadShown.done} max={rerankDownloadShown.total}></progress>
-        {:else}
-          <span class="stripe" role="progressbar" aria-label="downloading the ranking model"></span>
-        {/if}
-      </div>
-    {/if}
-    {#if historyHintShown}
-      <!-- Said once, then only in Settings: versions are an offer, not a nag. -->
-      <div class="ask" role="note" data-testid="history-hint">
-        <span>
-          {historyState?.git.found
-            ? 'Jott can keep versions of your notes and bring back an earlier one.'
-            : 'Jott can keep versions of your notes, restore earlier ones and back them up — once git is installed.'}
-        </span>
-        <span>
-          <button type="button" data-testid="history-hint-open" onclick={() => { dismissHistoryHint(); void openSettings() }}>Show me</button>
-          <button type="button" data-testid="history-hint-dismiss" onclick={dismissHistoryHint}>Not now</button>
-        </span>
-      </div>
-    {/if}
-    {#if dialog}
-      <form
-        class="ask"
-        onsubmit={(event) => {
-          event.preventDefault()
-          const value = dialog?.value.trim() ?? ''
-          if (!value) return
-          // Nowhere to put it: keep the name, keep the dialog, send nothing. The sentence beside the field is the
-          // whole answer, and a command sent here would only be refused somewhere the person cannot see.
-          if (dialog?.blocked) return
-          if (dialog?.kind === 'new') void createNote(value, dialog.folder ?? '')
-          else if (dialog?.kind === 'folder') void createFolder(prefixed(dialog, value))
-          else if (dialog?.kind === 'move' && dialog.rel) void moveEntry(dialog.rel, moveTo(dialog.rel, value))
-          else void renameEntry(value)
-        }}
-      >
-        {#if dialog.blocked}
-          <!-- Said here, in the thing the person is looking at, rather than in a status area that only exists once a
-               folder is open. The button is the way out, and the name they typed survives it. -->
-          <p class="warn" role="alert" data-testid="create-blocked">
-            {dialog.blocked}
-            <button type="button" data-testid="dialog-open-folder" onclick={() => void pickFolder()}>Choose a folder</button>
-          </p>
-        {/if}
-        {#if dialogSaid !== null}<p class="warn" role="alert" data-testid="dialog-said">{dialogSaid}</p>{/if}
-        {#if dialog.kind === 'move'}
-          <label for="rel">Move {dialog.rel} into:</label>
-          <select id="rel" bind:value={dialog.value}>
-            {#each moveTargets(rows, dialog.rel ?? '') as folder (folder)}
-              <option value={folder}>{folder === '' ? 'the vault root' : folder}</option>
-            {/each}
-          </select>
-          <!-- A vault with no folders used to offer an empty list and nothing else. The destination can be a folder
-               that does not exist yet: name it, and this makes it and moves the note in — one intention, two commands. -->
-          <span class="new-folder">
-            <label for="newfolder" class="quiet">…or a new folder:</label>
-            <input
-              id="newfolder"
-              type="text"
-              data-testid="new-folder-name"
-              bind:value={dialog.newFolder}
-              placeholder="ideas"
-              spellcheck="false"
-              autocomplete="off"
-            />
-            <button
-              type="button"
-              data-testid="create-and-move"
-              onclick={() => dialog?.rel && void createAndMove(dialog.rel, dialog.newFolder ?? '')}
-            >
-              create and move
-            </button>
-          </span>
-        {:else}
-          <label for="rel">
-            {dialog.kind === 'new'
-              ? `New note${dialog.folder ? ` in ${dialog.folder}` : ', in a path from the vault root'}:`
-              : dialog.kind === 'folder'
-                ? `New folder${dialog.folder ? ` in ${dialog.folder}` : ':'}`
-                : 'Rename to:'}
-          </label>
-          <input id="rel" bind:value={dialog.value} spellcheck="false" autocomplete="off" use:focusField />
-        {/if}
-        <span>
-          <button type="submit">OK</button>
-          <button type="button" onclick={() => (dialog = null)}>Cancel</button>
-        </span>
-      </form>
-    {/if}
-
-    {#if confirmDelete}
-      <div class="ask">
-        <span>Move <code>{confirmDelete}</code> to the trash? np will drop it from the index on the next pass.</span>
-        <span>
-          <button type="button" onclick={() => confirmDelete && void deleteEntry(confirmDelete)}>Trash it</button>
-          <button type="button" onclick={() => (confirmDelete = null)}>Keep it</button>
-        </span>
-      </div>
-    {/if}
-
-    {#if selected !== null}
-      <!-- The tester asked twice for "a button to close a file from the editor". One existed since 0.0.16 — up in the
-           sidebar toolbar, among the tree's rename/delete, nowhere near the page of text they were reading. A control
-           belongs beside the thing it acts on. -->
-      <div class="note-bar">
-        <!-- One row says which note this is, and it has said so since 0.0.16 — the format bar's pass nearly put a
-             second copy of the name in the editor pane before a screenshot caught it. The folder is here too now,
-             muted: two notes called `index.md` in different folders are otherwise indistinguishable at a glance. -->
-        <span class="note-name" data-testid="note-name" title={selected}>
-          {#if selected?.includes('/')}<span class="quiet">{selected.slice(0, selected.lastIndexOf('/') + 1)}</span>{/if}{selected?.split('/').pop() ?? selected}
-        </span>
-        {#if note?.readonly}
-          <span class="quiet">read-only</span>
-        {/if}
-        {#if historyState?.enabled && !note?.readonly}
-          <button type="button" data-testid="editor-versions" title="Earlier versions of this note" onclick={() => void openVersions()}>
-            versions
-          </button>
-        {/if}
-        <button type="button" data-testid="editor-close" title="Close this note (Escape)" onclick={closeNote}>
-          close
-        </button>
-      </div>
-    {/if}
-
-    {#if listing && selected === null}
-      <!-- With a folder open and no note on screen, the pane is the start page. A tick there can never meet unsaved
-           typing, because no note is open while it shows. -->
-      <Today vault={listing.vault} refreshSignal={todaySignal} onopen={(rel) => void openNote(rel)} onchanged={scheduleRelist} />
-    {:else}
-    <Editor
-      saveSignal={saveSignal}
-      highlight={hitQuery}
-      highlightPrefix={prefixOn}
-      readonly={note?.readonly ?? false}
-      notes={listing?.nodes ?? []}
-      {caretToEnd}
-      openFolder={() => void pickFolder()}
+    <TopBar
       rel={selected}
-      {note}
-      {external}
-      kept={keptRel === selected}
-      onphase={reportPhase}
-      onsave={saveThroughCommand}
-      onmirror={(rel, text) => {
-        // A flush from a folder that is no longer on screen is dropped: the mirror is stored per folder, and this is
-        // the one write path that can still fire after `open_vault` has moved core to another session.
-        if (!bufferStillInPlace()) return
-        void ipc.mirrorBuffer(rel, text)
-      }}
-      onusemirror={useMirror}
-      ondiscardmirror={discardMirror}
-      onreload={() => {
-        if (!selected) return
-        const rel = selected
-        void (async () => {
-          const fresh = await call(() => ipc.readNote(rel))
-          if (!fresh) return
-          note = fresh
-          external = { text: fresh.text, token: ++externalToken }
-          keptRel = null
-        })()
-      }}
-      onkeep={() => (keptRel = selected)}
+      readonly={(note?.readonly ?? false) || selectedIsGenerated}
+      saveWord={saveWord(editorPhase)}
+      savePhase={editorPhase}
+      versionsOn={historyState?.enabled ?? false}
+      {sidebarHidden}
+      onshowsidebar={toggleSidebar}
+      onversions={() => void openVersions()}
+      onrename={() => runAction('rename', selected)}
+      onmove={() => runAction('move', selected)}
+      ontrash={() => runAction('delete', selected)}
+      onclose={closeNote}
+      bind:menuOpen={noteMenuOpen}
     />
+
+    {#if selected === null}
+      <EmptyState
+        vaultOpen={listing !== null}
+        recent={recentShown}
+        {npMissing}
+        onopen={(rel) => void openNote(rel)}
+        onopenfolder={() => void pickFolder()}
+      />
+    {:else}
+      <Editor
+        saveSignal={saveSignal}
+        highlight={hitQuery}
+        highlightPrefix={prefixOn}
+        readonly={note?.readonly ?? false}
+        notes={listing?.nodes ?? []}
+        openFolder={() => void pickFolder()}
+        rel={selected}
+        {note}
+        {external}
+        kept={keptRel === selected}
+        onphase={reportPhase}
+        onsave={saveThroughCommand}
+        onmirror={(rel, text) => {
+          // A flush from a folder that is no longer on screen is dropped: the mirror is stored per folder, and this is
+          // the one write path that can still fire after `open_vault` has moved core to another session.
+          if (!bufferStillInPlace()) return
+          void ipc.mirrorBuffer(rel, text)
+        }}
+        onusemirror={useMirror}
+        ondiscardmirror={discardMirror}
+        onreload={() => {
+          if (!selected) return
+          const rel = selected
+          void (async () => {
+            const fresh = await call(() => ipc.readNote(rel))
+            if (!fresh) return
+            note = fresh
+            external = { text: fresh.text, token: ++externalToken }
+            keptRel = null
+          })()
+        }}
+        onkeep={() => (keptRel = selected)}
+      />
     {/if}
   </section>
 
-  <!-- The drawer is deliberately *before* the status line: both are auto-placed rows of `.window`, so this order is
-       what puts the strip at the bottom edge of the window with the drawer above it. Written the other way round, the
-       drawer landed under the status line — and since it also spans every column now, that read as the window growing
-       a second floor nobody asked for. -->
+  <!-- The drawer spans every column in the last row, under everything that reads and writes. -->
   {#if showDiagnostics}
     <Diagnostics
       snapshot={snapshot}
@@ -2093,15 +1773,160 @@
     />
   {/if}
 
-  <StatusLine
+  <StatusPopover
+    open={statusOpen && !sidebarHidden}
     {status}
-    consent={consent}
     mode={searchMode}
     model={modelFacts}
-    onmodelclick={() => (showSettings = true)}
-    onembed={() => void indexNow()}
-    onconsent={(granted) => void answerConsent(granted)}
+    {awaitingIndex}
+    {awaitingEmbed}
+    {formatsNotice}
+    {npMissing}
+    vaultOpen={listing !== null}
+    onindex={() => {
+      statusOpen = false
+      void indexNow()
+    }}
+    onsettings={() => void openSettings('search')}
+    onclose={() => (statusOpen = false)}
   />
+
+  <!-- The corner: questions stay until answered, news goes by itself (`toasts.ts`). Nothing here moves the page. -->
+  <div class="toasts" aria-live="polite">
+    {#if problem}
+      <Toast kind="problem" testid="global-problem" tone="warn" ondismiss={() => (problem = null)}>
+        <p class="warn">{problem}</p>
+      </Toast>
+    {/if}
+    {#if npMissing && listing !== null}
+      <Toast kind="problem" testid="np-missing" tone="warn">
+        <p class="np">{npMissing.message} <span class="hint">{npMissing.installHint}</span></p>
+      </Toast>
+    {/if}
+    {#if downloadShown}
+      <Toast kind="download" testid="download-banner">
+        <p><b class="words">{downloadSentence(downloadShown)}</b></p>
+        {#if downloadShown.bytesTotal !== null}
+          <progress data-testid="download-bar" value={downloadShown.bytesDone} max={downloadShown.bytesTotal}></progress>
+        {:else}
+          <!-- np did not announce a size, so nothing pretends to know one: a moving stripe says bytes are arriving. -->
+          <span class="stripe" role="progressbar" aria-label="downloading the model"></span>
+        {/if}
+      </Toast>
+    {/if}
+    {#if rerankDownloadShown}
+      <Toast kind="rerank-download" testid="rerank-download">
+        <p><b class="words">{rerankDownloadShown.line}</b></p>
+        {#if rerankDownloadShown.done !== null && rerankDownloadShown.total !== null}
+          <progress value={rerankDownloadShown.done} max={rerankDownloadShown.total}></progress>
+        {:else}
+          <span class="stripe" role="progressbar" aria-label="downloading the ranking model"></span>
+        {/if}
+      </Toast>
+    {/if}
+    {#if modelReady}
+      <Toast kind="model-ready" testid="model-ready" ondismiss={() => (modelReady = null)}>
+        <p>{modelReadySentence(modelReady)}</p>
+        <span class="buttons"><button type="button" onclick={() => (modelReady = null)}>Dismiss</button></span>
+      </Toast>
+    {:else if cardLines.length > 0 && listing}
+      <!-- Consent was answered and note-processor still cannot embed: what Jott recorded, and the one decision left. -->
+      <Toast kind="consent" testid="consent-card" tone="warn">
+        <div class="card-lines">
+          {#each cardLines as line (line)}
+            <p>{line}</p>
+          {/each}
+        </div>
+        <span class="buttons">
+          {#if cardCanAllow}
+            <button type="button" class="primary" data-testid="consent-allow" disabled={consentBusy} onclick={() => void setEmbeddings(true)}>
+              Allow the download
+            </button>
+          {:else if consentHelp?.gap === 'configUnreadable'}
+            <button type="button" data-testid="consent-retry" onclick={() => void retryEmbeddings()}>Try again</button>
+          {/if}
+        </span>
+      </Toast>
+    {:else if listing && awaitingEmbed > 0 && !consent && embeddingsOffer && !offerDismissed}
+      <Toast kind="consent" testid="embeddings-offer" ondismiss={() => (offerDismissed = true)}>
+        <p>
+          {awaitingEmbed === 1 ? '1 note is' : `${awaitingEmbed} notes are`} indexed but not embedded, so search finds their
+          words and not their meanings.
+        </p>
+        <span class="buttons"><button type="button" onclick={() => void setUpEmbeddings()}>Set up embeddings</button></span>
+      </Toast>
+    {/if}
+    {#if status?.action === 'consent' && consent}
+      <Toast kind="consent" testid="consent-question">
+        <p>{status.text}</p>
+        <span class="buttons">
+          <button type="button" class="primary" onclick={() => void answerConsent(true)}>Allow the download</button>
+          <button type="button" onclick={() => void answerConsent(false)}>Stay keyword-only</button>
+        </span>
+      </Toast>
+    {/if}
+    {#if historyHintShown}
+      <Toast kind="history-hint" testid="history-hint">
+        <p>
+          {historyState?.git.found
+            ? 'Jott can keep versions of your notes and bring back an earlier one.'
+            : 'Jott can keep versions of your notes, restore earlier ones and back them up — once git is installed.'}
+        </p>
+        <span class="buttons">
+          <button type="button" data-testid="history-hint-open" onclick={() => { dismissHistoryHint(); void openSettings('versions') }}>Show me</button>
+          <button type="button" data-testid="history-hint-dismiss" onclick={dismissHistoryHint}>Not now</button>
+        </span>
+      </Toast>
+    {/if}
+    {#if notice}
+      <Toast kind="notice" testid="notice" ondismiss={() => (notice = null)}>
+        <p class="note-said">{notice}</p>
+      </Toast>
+    {/if}
+    {#each (listing?.warnings ?? []).filter((warning) => !dismissedWarnings.has(warning)) as warning (warning)}
+      <!-- Sentences from the backend, shown as written (§4). -->
+      <Toast kind="warning" tone="warn" ondismiss={() => (dismissedWarnings = new Set([...dismissedWarnings, warning]))}>
+        <p class="warn">{warning}</p>
+      </Toast>
+    {/each}
+  </div>
+
+  <Prompt
+    bind:dialog
+    trash={confirmDelete}
+    said={dialogSaid}
+    folders={dialog?.kind === 'move' ? moveTargets(rows, dialog.rel ?? '') : []}
+    onsubmit={submitDialog}
+    oncancel={cancelDialog}
+    onpickfolder={() => void pickFolder()}
+    oncreateandmove={() => dialog?.rel && void createAndMove(dialog.rel, dialog.newFolder ?? '')}
+    ontrash={(rel) => void deleteEntry(rel)}
+  />
+
+  {#if paletteOpen}
+    <Palette
+      bind:query={searchQuery}
+      nodes={listing?.nodes ?? []}
+      {commands}
+      {results}
+      {searching}
+      {prefixOn}
+      {prefixOnce}
+      {searchMode}
+      {awaitingIndex}
+      {rerankOn}
+      {reranking}
+      {rerankedResults}
+      {retrievalResults}
+      {ownOrder}
+      oninput={onQueryInput}
+      onopen={(rel, fromQuery) => void openNote(rel, fromQuery)}
+      onrun={runCommand}
+      onwiden={widenThisSearch}
+      ontoggleorder={toggleOwnOrder}
+      onclose={() => (paletteOpen = false)}
+    />
+  {/if}
 
   {#if showSettings}
     <Settings
@@ -2126,6 +1951,10 @@
       historyBusy={historyBusy}
       historyError={historyError}
       onhistory={(action) => void historyAction(action)}
+      {about}
+      {aboutLoading}
+      onDiagnostics={() => void openDiagnostics()}
+      section={settingsSection}
       onClose={() => (showSettings = false)}
     />
   {/if}
@@ -2143,340 +1972,114 @@
       onClose={() => (showVersions = false)}
     />
   {/if}
-
-  {#if showAbout}
-    <About
-      info={about}
-      loading={aboutLoading}
-      onDiagnostics={() => void openDiagnostics()}
-      onClose={() => (showAbout = false)}
-    />
-  {/if}
 </main>
 
 <style>
-  /* A strip, not a whisper: full width of the note pane, its own border on both edges, and text big enough to read
-     while doing something else. `--surface` keeps it in the palette rather than inventing a second app colour. */
-  .download {
-    display: flex;
-    align-items: center;
-    gap: 0.8rem;
-    padding: 0.65rem 1rem;
-    border-block: 1px solid var(--line-strong);
-    background: color-mix(in oklab, #b45309 14%, var(--surface));
-  }
-
-  .download .words {
-    font-weight: 650;
-    font-size: 0.95rem;
-    white-space: nowrap;
-  }
-
-  .download progress {
-    flex: 1 1 auto;
-    min-width: 6rem;
-    height: 0.7rem;
-  }
-
-  .download .stripe {
-    display: block;
-    width: 4.5rem;
-    height: 0.55rem;
-    border-radius: 99px;
-    background: repeating-linear-gradient(
-      115deg,
-      currentColor 0 0.4rem,
-      transparent 0.4rem 0.8rem
-    );
-    opacity: 0.65;
-  }
   .window {
     display: grid;
-    /* Three tracks now, because the handle between the columns is a real element and an unplaced third child would
-       fall to a new row. The first one used to be `minmax(19rem, 26rem)` — 266 px to 364 px at this window's 14 px
-       root — and those two numbers are still right, as the *limits* in `layoutSize.ts`: below 266 px `Index now` and
-       `+ note` wrap and `INDEX.md` arrives as `INDEX.ma`; past about 45 % of the window the tree is what you look at
-       and the note is the strip. Between them, it is the drag that decides.
-
-       The fallback in `var()` is the width every version up to 0.0.25 rendered at, so a window that has never been
-       dragged looks exactly as it did before this existed. */
-    grid-template-columns: var(--side, 364px) 5px 1fr;
-    /* Row 1 is everything that reads and writes; rows 2 and 3 are the diagnostics drawer and the status strip, both
-       spanning every column. Two `auto` rows because the drawer is optional *and* resizable: with one `auto` the two
-       of them competed for the same slot, which is how the drawer ended up sharing a row with nothing. */
-    grid-template-rows: 1fr auto auto;
+    /* Sidebar, the handle over its border, the page. The handle is a real element, so it has a track of its own. */
+    grid-template-columns: var(--side, 248px) 0 1fr;
+    /* Row 1 reads and writes; row 2 is the diagnostics drawer, spanning every column when it is open. */
+    grid-template-rows: 1fr auto;
     height: 100vh;
-    font: 14px/1.5 ui-sans-serif, system-ui, 'Segoe UI', sans-serif;
   }
-  .side {
+  .window.no-side {
+    grid-template-columns: 0 0 1fr;
+  }
+  .window > :global(.side) {
+    grid-column: 1;
     grid-row: 1;
-    display: flex;
-    flex-direction: column;
-    min-height: 0;
-    border-right: 1px solid var(--line);
-    /* Text stopped flush against the divider at the old width; a hair of breathing room keeps a wrapped line from
-       looking like it is being clipped, which is what it looked like even when nothing was clipped. */
-    padding-inline-end: 0.35rem;
   }
-  /* The handle. It sits over the divider rather than being one — `.side` keeps its `border-right` — so dragging
-     * moves a column and not the furniture, and the strip is wider than the line so a pointer has something to hit. */
+  /* The handle sits over the sidebar's border rather than being one, and is wider than the line so a pointer can find
+     it. `touch-action: none` keeps a finger drag from being taken as a pan of the page. */
   .splitter {
     grid-column: 2;
     grid-row: 1;
+    width: 6px;
     margin-inline-start: -3px;
     z-index: 6;
-    border: 0;
     background: transparent;
     cursor: ew-resize;
-    /* Without this, Chromium and WebView2 treat a finger drag on the strip as a pan of the page: they suppress the
-       moves and fire `pointercancel`, so on a touch laptop the handle jumps and then stops following. Mouse and
-       keyboard are untouched by this property. */
     touch-action: none;
   }
-
-  /* The tint is how the strip says "I am grabbable" to a pointer. It is not the only way: the same strip takes the
-     focus ring, and forced colours gets a real border below. */
   .splitter:hover,
   .splitter:focus-visible {
-    background: color-mix(in srgb, var(--ink) 28%, transparent);
+    background: var(--accent-soft);
   }
-
-  /* While dragging, the cursor must not change as the pointer crosses the note pane, and a drag across the tree must
-     not start selecting file names. */
   .window.dragging {
     user-select: none;
     cursor: ew-resize;
   }
-
   @media (forced-colors: active) {
-    /* A tint is a colour and forced-colours mode throws colours away, which would leave the handle invisible and the
-       feature unfound. `CanvasText` is the system's own ink, so the strip keeps an edge nobody can switch off. */
     .splitter {
       border: 1px solid;
       border-color: CanvasText;
       background: Canvas;
     }
   }
-
   .middle {
+    position: relative;
     grid-column: 3;
     grid-row: 1;
     display: flex;
     flex-direction: column;
     min-height: 0;
+    min-width: 0;
+    background: var(--paper);
   }
-  :global(.status) {
-    grid-column: 1 / -1;
-  }
-  .vault {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 0.45rem;
-    padding: 0.5rem 0.55rem 0.4rem;
-  }
-  /* The one thing in the header that is not about the vault, so it reads as a different kind of control. */
-  .about {
-    border: none;
-    background: none;
-    color: var(--muted);
-    font: inherit;
-    font-size: 0.8125rem;
-    padding: 0.15rem 0.35rem;
-    cursor: default;
-  }
-  .about:hover {
-    color: inherit;
-    background: none;
-  }
-  .recents {
-    max-width: 8rem;
-    font: inherit;
-  }
-  .vault-name {
-    font-weight: 600;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  .note-bar {
-    display: flex;
-    align-items: center;
-    gap: 0.5rem;
-    padding: 0.2rem 0.5rem;
-    border-block-end: 1px solid color-mix(in srgb, currentColor 18%, transparent);
-    font-size: 0.8125rem;
-  }
-  .note-name {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    font-weight: 600;
-  }
-
-  /* The folder in front of the name, and the `read-only` chip beside it, are both `.quiet` and both inside this row,
-     which sets weight 600 and full ink for the filename. Without a rule of their own they came out looking exactly
-     like the name — the half that is supposed to recede was the half you could not tell from the file. */
-  .note-bar .quiet {
-    color: var(--muted);
-    font-weight: 400;
-  }
-  .note-bar button {
-    margin-inline-start: auto;
-  }
-
-  .tools {
-    display: flex;
-    flex-direction: column;
-    gap: 0.3rem;
-    padding: 0 0.5rem 0.4rem;
-  }
-  /* Size and stretch only; the look of a field is `app.css`'s business now, so the search box and the rename bar's
-     input cannot drift into two different heights again. */
-  .tools input {
-    width: 100%;
-  }
-
-  /* Buttons sit in a wrapping row with a real gap: at the old 0.3rem, five controls plus their borders read as one
-     grey slab, and `disabled` ones were indistinguishable from enabled ones at a glance. */
-  .tool-buttons {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 0.35rem;
-  }
-  .results {
-    list-style: none;
-    margin: 0;
-    padding: 0;
-    overflow-y: auto;
-    font-size: 0.8125rem;
-  }
-  .results li button {
-    display: block;
-    width: 100%;
-    border: 0;
-    text-align: start;
-    padding: 0.3rem 0.5rem;
-    line-height: 1.35;
-  }
-  .hit-path {
-    display: block;
-    font-size: 0.75rem;
-    color: color-mix(in srgb, currentColor 60%, transparent);
-  }
-  .hit-numbers {
-    float: inline-end;
-    font-variant-numeric: tabular-nums;
-    font-size: 0.75rem;
-    opacity: 0.7;
-    white-space: nowrap;
-  }
-  .hit-score,
-  .hit-meaning {
-    display: inline-block;
-    margin-inline-start: 0.45rem;
-  }
-
-  .hit-kind {
-    font-size: 0.75rem;
-    opacity: 0.75;
-    white-space: nowrap;
-  }
-
-  .hit-snippet {
-    display: block;
-    white-space: normal;
-  }
-  .hit-snippet mark {
-    /* Same ruler as the editor's marks: a tint of the ink, so it reads on light and dark paper alike. */
-    background: color-mix(in srgb, currentColor 24%, transparent);
-    color: inherit;
-    border-radius: 2px;
-  }
-  .results .none,
-  .results .mode.quiet,
-  .results .mode {
-    padding: 0.35rem 0.5rem;
-    color: color-mix(in srgb, currentColor 60%, transparent);
-  }
-  /* Sits in the summary line, so it reads as part of it: not the full-width row button every other result is. */
-  .results .mode .order-toggle {
-    display: inline;
-    width: auto;
-    padding: 0;
-    margin-inline-start: 0.3rem;
-    border: 0;
-    background: none;
-    color: inherit;
-    font: inherit;
-    text-decoration: underline;
-    cursor: pointer;
-  }
-  .first-pass {
-    display: flex;
-    align-items: center;
-    gap: 0.4rem;
-    padding: 0.35rem 0.6rem;
-    font-size: 0.8125rem;
-    border-top: 1px solid color-mix(in srgb, currentColor 12%, transparent);
-  }
-  .first-pass button {
-    font-size: 0.75rem;
-    padding: 0.12rem 0.45rem;
-  }
-  /* The consent card is taller than the one-line notices around it: sentences, then the settings as text. */
-  .consent-card {
-    display: grid;
-    gap: 0.4rem;
-    align-items: start;
-  }
-  .card-lines p {
-    margin: 0 0 0.25rem;
-  }
-  /* The one paragraph in the sidebar that explains rather than warns. It had no rule at all — a bare `<p>` against the
-     window edge, in full-strength ink, at the same size as the file names above it, so the sentence that decides
-     whether a folder of `.pdf`s is mysterious read as part of the list. */
-  /* The tree and the result list are the parts of the sidebar that may scroll; everything around them (the tools
-     above, the notices and the legend below) keeps its height. Without `min-height: 0` a flex item will not shrink
-     below its content, so in a short window the column grew past its grid row and its last lines were painted over
-     the status strip. `flex-grow` stays 0, so a window with room lays out exactly as before. */
-  .tree-host,
-  .results {
-    flex: 0 1 auto;
+  .middle > :global(.editor) {
+    flex: 1;
     min-height: 0;
-    overflow-y: auto;
   }
-  .formats {
-    margin: 0.15rem 0 0.3rem;
-    padding-inline: 0.7rem;
-    font-size: 0.78rem;
-    line-height: 1.45;
-    color: var(--muted);
+  .edge {
+    position: absolute;
+    top: 0;
+    left: 0;
+    right: 0;
+    height: 2px;
+    z-index: 3;
+    background: repeating-linear-gradient(90deg, var(--accent) 0 25%, transparent 25% 50%) 0 0 / 200% 100%;
+    animation: slide 1.4s linear infinite;
   }
-  .warnings {
-    margin-top: auto;
-    padding: 0.45rem 0.55rem 0.5rem;
-    font-size: 0.75rem;
-    line-height: 1.45;
-    color: var(--muted);
-    border-top: 1px solid var(--line);
+  .toasts {
+    position: fixed;
+    right: 16px;
+    bottom: 16px;
+    z-index: 35;
+    display: flex;
+    flex-direction: column-reverse;
+    gap: 8px;
+    pointer-events: none;
   }
-  .warnings p {
-    margin: 0.2rem 0;
-  }
-  .warnings .hint {
+  .stripe {
     display: block;
-    color: var(--faint);
+    height: 4px;
+    border-radius: 2px;
+    background: repeating-linear-gradient(90deg, var(--accent) 0 25%, transparent 25% 50%) 0 0 / 200% 100%;
+    animation: slide 1.4s linear infinite;
+  }
+  @keyframes slide {
+    to {
+      background-position: -200% 0;
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .stripe,
+    .edge {
+      animation: none;
+    }
+  }
+  .card-lines {
+    display: grid;
+    gap: 4px;
   }
   .warn,
   .np {
     color: #b8863b;
   }
-  /* Every other child of the sidebar brings its own inset (`.tools` pads 0.5rem, the tree indents further), so a bare
-     paragraph between them landed against the window edge — the tester's photograph of the orange refusal line, which
-     read as part of the window frame rather than a sentence Jott was saying. Same inset as the search row above it. */
-  .side > .warn {
-    padding-inline: 0.5rem;
+  .hint {
+    display: block;
+    color: var(--muted);
   }
   @media (prefers-color-scheme: dark) {
     .warn,
@@ -2484,55 +2087,28 @@
       color: #d9a441;
     }
   }
-  .ask {
-    display: flex;
-    align-items: center;
-    gap: 0.5rem;
-    flex-wrap: wrap;
-    padding: 0.4rem 0.75rem;
-    background: color-mix(in srgb, currentColor 8%, transparent);
-    font-size: 0.8125rem;
-  }
-  /* The rename bar used to stretch its field the whole width of the note pane — a 900 px box for a file name, which
-     looks less like a question about one file and more like a second address bar. */
-  .ask input {
-    flex: 1 1 12rem;
-    min-width: 10rem;
-    max-width: 30rem;
-  }
-  .ask label,
-  .ask span {
-    color: var(--muted);
-  }
   .row-menu {
     position: fixed;
     z-index: 40;
     display: flex;
     flex-direction: column;
     min-width: 11rem;
-    padding: 0.25rem;
-    border: 1px solid color-mix(in srgb, currentColor 25%, transparent);
-    border-radius: 6px;
-    background: var(--paper);
-    color: var(--ink);
-    box-shadow: 0 6px 18px rgb(0 0 0 / 18%);
-    font-size: 0.85rem;
+    padding: 4px;
+    font-size: 13px;
   }
   .row-menu button {
     border: 0;
     background: none;
     color: inherit;
-    font: inherit;
     text-align: start;
-    padding: 0.3rem 0.45rem;
-    border-radius: 4px;
-    cursor: default;
+    padding: 6px 10px;
+    border-radius: 6px;
   }
   .row-menu button:hover {
-    background: color-mix(in srgb, currentColor 12%, transparent);
+    background: var(--hover);
   }
   .row-menu .quiet {
-    padding: 0.3rem 0.45rem;
+    padding: 6px 10px;
     opacity: 0.6;
   }
 </style>

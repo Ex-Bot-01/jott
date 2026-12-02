@@ -2,7 +2,11 @@
   // The vault tree (§9's left column). All the deciding is in `tree.ts` — which rows show, how deep they
   // sit, what the marker means — so this file only draws and reports clicks.
 
-  import { MARKER_LEGEND, type Row } from './tree'
+  import type { Row } from './tree'
+  import { displayName } from './palette'
+
+  /** Only a note that is still owed something carries a mark; a fully indexed one needs none. */
+  const OWED = new Set(['waiting', 'refused'])
 
   let {
     rows,
@@ -63,6 +67,7 @@
       <button
         type="button"
         data-kind={row.kind}
+        data-rel={row.rel}
         class:selected={selected === row.rel || selectedFolder === row.rel}
         class:greyed={row.greyed}
         class:folder={row.kind === 'Folder'}
@@ -84,14 +89,14 @@
         <span class="twisty" class:faint={row.kind === 'Folder' && !row.hasChildren} aria-hidden="true">
           {row.kind === 'Folder' ? (row.hasChildren ? (open.has(row.rel) ? '▾' : '▸') : '·') : ''}
         </span>
-        <!-- Colour tells it at a glance; the shape tells it to a colour-blind eye, to forced-colours mode and to a
-             screenshot in a bug report. A refusal keeps its `!` rather than going quietly amber: it is the one state
-             where the colour is not enough. -->
-        <span class="marker" data-tone={row.tone} title={row.title}>
-          <span class="disc" aria-hidden="true"></span>
-          <span class="glyph" aria-hidden="true">{row.marker}</span>
-        </span>
-        <span class="name">{row.name}</span>
+        <span class="name">{row.kind === 'Note' ? displayName(row.name) : row.name}</span>
+        {#if OWED.has(row.tone)}
+          <!-- Shape as well as colour: a hollow ring for "not indexed yet", ! for a refusal. -->
+          <span class="marker" data-tone={row.tone} title={row.title}>
+            <span class="disc" aria-hidden="true"></span>
+            <span class="glyph" aria-hidden="true">{row.marker}</span>
+          </span>
+        {/if}
         {#if row.kind === 'Folder' && !row.hasChildren}
           <!-- Says the quiet thing out loud: it is empty, not missing. -->
           <span class="empty-hint" data-testid="folder-empty">(empty)</span>
@@ -103,22 +108,6 @@
   {/each}
 </ul>
 
-{#if rows.some((row) => row.kind !== 'Folder')}
-  <!-- Four dots, said once, in the same words the tooltips use (`MARKER_LEGEND` is built from `markerFor`, so the
-       key and a row cannot disagree). A folder carries no marker, which is why an all-folders tree leaves this out
-       rather than explaining dots that appear nowhere. -->
-  <div class="legend" data-testid="marker-legend">
-    {#each MARKER_LEGEND as entry (entry.tone)}
-      <span class="key">
-        <span class="marker" data-tone={entry.tone} aria-hidden="true">
-          <span class="disc"></span>
-          <span class="glyph">{entry.marker}</span>
-        </span>
-        {entry.word}
-      </span>
-    {/each}
-  </div>
-{/if}
 
 <style>
   .tree {
@@ -126,15 +115,16 @@
     margin: 0;
     padding: 0.25rem 0;
     overflow-y: auto;
-    font-size: 0.875rem;
+    font-size: 13.5px;
   }
   .tree button {
     display: flex;
     align-items: center;
     gap: 0.3rem;
-    width: calc(100% - 0.5rem);
-    margin-inline: 0.25rem;
-    padding: 0.16rem 0.45rem;
+    width: calc(100% - 0.75rem);
+    min-height: 27px;
+    margin-inline: 0.375rem;
+    padding: 0.1rem 0.5rem;
     border: 0;
     border-radius: 6px;
     background: none;
@@ -150,7 +140,7 @@
      an ink bar on the reading edge says it again in a shape no colour setting can flatten. */
   .tree button.selected {
     background: var(--selected);
-    box-shadow: inset 2px 0 0 var(--ink);
+    font-weight: 500;
   }
   /* np's own catalog files: visible so the folder is not mysterious, quiet so nobody edits them.
    *
@@ -169,10 +159,12 @@
   .twisty {
     width: 0.85rem;
     flex: none;
-    color: color-mix(in srgb, currentColor 60%, transparent);
+    font-size: 0.65rem;
+    color: var(--faint);
   }
   .marker {
     width: 0.9rem;
+    margin-inline-start: auto;
     flex: none;
     display: inline-flex;
     align-items: center;
@@ -239,7 +231,7 @@
     }
   }
   .folder .name {
-    font-weight: 600;
+    font-weight: 400;
   }
   .twisty.faint {
     /* The dot for an empty folder is a place-holder, not a claim about contents. */
@@ -265,25 +257,5 @@
   .empty {
     padding: 0.5rem 0.7rem;
     color: var(--muted);
-  }
-  /* Small, muted, and out of the way until a person wants it — four lines of key would crowd out the notes. */
-  .legend {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 0.15rem 0.75rem;
-    padding: 0.4rem 0.7rem 0.5rem;
-    margin-top: auto;
-    border-top: 1px solid var(--line);
-    font-size: 0.6875rem;
-    color: var(--muted);
-  }
-  .legend .key {
-    display: inline-flex;
-    align-items: center;
-    gap: 0.3rem;
-    white-space: nowrap;
-  }
-  .legend .marker {
-    width: auto;
   }
 </style>

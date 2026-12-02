@@ -9,9 +9,8 @@
  *
  *  Why the floors are what they are:
  *
- *  - **266 px (the old `19rem`)** is where the sidebar's own labels stop breaking. Below it `+ note` and `Index now`
- *    wrap onto two lines and `INDEX.md` arrives as `INDEX.ma`, and a window whose labels are cut off cannot be
- *    trusted about somebody else's notes. That stays true however wide somebody drags the handle.
+ *  - **200 px** is where the sidebar's header still fits: the folder name, the two create icons and the collapse
+ *    button. The sidebar holds no word-buttons, so nothing below that width has a label to break.
  *  - **The ceiling is proportional rather than fixed.** A remembered width belongs to the monitor it was chosen on,
  *    so a stored `900` must mean "as wide as this window can stand" on a laptop and not "leave the note pane 120 px".
  *    45 % of the window, never past 560 px: past that the tree is the thing you look at and the note is the strip.
@@ -23,14 +22,14 @@
  *  throws on import takes the whole suite down with it (`darkMode.ts` says the same).
  */
 
-/** The narrowest the tree column may be. See the file comment. */
-export const SIDE_MIN = 266
+/** The narrowest the tree column may be: the folder name, the two icons and the collapse button still fit. */
+export const SIDE_MIN = 200
 /** The widest it may be however large the window is — past this the note pane loses. */
 export const SIDE_MAX_CAP = 560
 /** The share of the window the tree column may claim when the window is the limiting factor. */
 export const SIDE_FRACTION = 0.45
-/** What a window with no memory draws: the width every version up to 0.0.25 actually rendered at. */
-export const SIDE_DEFAULT = 364
+/** What a window with no memory draws: enough for a tree of note names, and no more. */
+export const SIDE_DEFAULT = 248
 
 /** The shortest drawer worth opening: below this the facts block alone fills it and the activity list cannot be seen. */
 export const DRAWER_MIN = 180
