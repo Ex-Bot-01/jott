@@ -1,72 +1,59 @@
-# Jott 0.1.0 — a lighter window
+# Jott 0.2.0 — ask your notes
 
-The window felt heavy: a toolbar, a status line, a format bar, a search box and a start page all competed with the
-note. This release rebuilds the window around the note. Everything Jott did before, it still does, but most of it now
-waits until you ask for it.
+Jott can now answer questions about the notes in the open folder, using a model server you run yourself. The model
+searches with Jott's own search, reads the notes it needs, can rank what it found, and says which notes it used. Each
+one is a link.
 
-Design: `docs/superpowers/specs/2026-12-02-ui-rework-design.md`. Its last section lists where the build differs.
-Screenshots of the shipped window are in `docs/superpowers/specs/2026-12-02-ui-rework/shipped-*.png`.
+Design: `docs/superpowers/specs/2026-12-02-chat-design.md`, with the answers given on review and, at the end, where
+the build differs. Screenshots: `docs/superpowers/specs/2026-12-02-chat/`.
 
 ## What you'll see
 
-### The layout
+### The chat
 
-- **A slim sidebar.** At the top is the folder's name: click it for *Open folder…*, recent folders, Settings and
-  About. Beside it are **+** (new note), a folder-plus (new folder) and a button that hides the sidebar. Below come a
-  search field, the tree, and one status line at the bottom.
-- **Ctrl+\ hides and shows the sidebar.** Jott remembers your choice.
-- **The tree is quieter.** `.md` is hidden from note names (other suffixes such as `.txt` stay). Rows are slightly
-  smaller, and a marker only appears on files np is still waiting on or has refused.
-- **A top bar over the note** shows its folder path, its name and whether it is saved. The **⋯** menu holds Earlier
-  versions, Rename (F2), Move, Move to trash (Del) and Close (Ctrl+W).
-- **The note sits in a centred 700px column** with larger type and more space between lines.
+- **Ctrl+L, the speech-bubble button in the top bar, or *Ask your notes* in the palette** opens a panel to the right
+  of the note. Drag its edge to resize it. Jott remembers whether it was open and how wide.
+- **Type a question and press Enter.** Shift+Enter adds a line. The answer appears as it is written.
+- **What the model did is folded above the answer**, for example *2 steps · read field-log/2026-11-14.md*. Click to see
+  every search and every note it read.
+- **Notes the answer cites become links**, in the text and in the *Used:* line under it. A click opens the note.
+  A path the model made up stays plain text, so it cannot look like something you could open.
+- **Stop** ends an answer that is still being written. **New chat** (the + in the panel) starts over. Conversations
+  are not saved: closing Jott or opening another folder starts a new one.
+- **Escape in the chat's input** gives the keyboard back to the note. It no longer closes the note.
 
-### Finding and doing: the palette
+### Before any note text leaves
 
-- **Ctrl+P** (or the sidebar's search field) opens one box in the middle of the window. Notes whose *names* match
-  appear at once, and np's search *inside* your notes fills in below.
-- **Ctrl+Shift+P, or typing `>`**, lists commands instead: new note, new folder, open folder, settings, toggle the
-  sidebar, index now, and more.
-- **↑ ↓ to choose, Enter to open, Esc to close.**
-- **Scores are one click away rather than always shown.** Turn on *show the scores* in the palette's footer. The
-  rerank explanation and the switch to the search's own order sit behind the details line under the results.
+The first time you ask in a folder, the panel names every server that would receive note text and where it is: *on
+this computer*, *on your network* or *on the internet*. It then asks whether to allow it for this folder. *Not now*
+puts your question back in the box, and nothing is sent. The answer is remembered per folder and per server.
+Changing the server asks again.
 
-### Questions and status
+### Settings → Chat
 
-- **New note, new folder, rename, move and trash ask in a small dialog** in the middle of the window, not in a form
-  squeezed into the sidebar.
-- **One status line in the sidebar's corner** says the one thing that matters most: *Up to date*, *3 notes not
-  indexed*, *Needs your answer*, np's progress, or *np not found*. Click it for the details: the search mode, the
-  model, what the tree markers mean, and *Index now*.
-- **Everything else is a notification in the bottom-right corner:** downloads, the embeddings question, version
-  history, warnings, notices. A notification that needs an answer stays until you answer it. One that only informs
-  you closes by itself after a few seconds.
+- **Server address**, for example `http://localhost:1234/v1` for LM Studio, `http://localhost:11434/v1` for Ollama, or
+  your vLLM or llama.cpp server.
+- **API token**, which is optional. It is kept in Windows Credential Manager, never in a file, and the settings only
+  say whether one is saved. You can *Remove* it, or type a new one to replace it.
+- **Model**: *Test connection* lists the server's models.
+- **Let the model search and read the notes itself.** This needs a model with tool calling. When a model cannot call
+  tools, Jott says so, searches for your question itself, and hands the model the best notes instead.
+- **Notes per search** (8 unless you change it).
+- **External ranking model (optional)**: a server with a `/rerank` endpoint, such as llama.cpp with `--reranking`,
+  Text Embeddings Inference or vLLM. When it is set, the model can use it to order the notes it found. With np's own
+  ranking model on disk, the model can also ask a search to be reranked.
 
-### Writing
+### What the model can and cannot do
 
-- **The format bar is now a small bubble** that appears over selected text and disappears when the selection does.
-  Every button still has its shortcut.
+It can search the folder, read a note, list a folder, and rank notes. It cannot create, change, move or delete
+anything. Only notes inside the open folder can be read.
 
-### When nothing is open
+## Changed
 
-- **Your recent notes** for this folder are listed, newest first, with the main shortcuts below them. Jott keeps this
-  list itself and writes nothing into your folder.
-
-### Settings
-
-- **One window with a list of sections:** Search, Ranking model, Embeddings, Versions, About. Ctrl+, opens it, and so
-  do the gear in the sidebar and the folder menu.
-
-## What went away
-
-- **The daily note's buttons and shortcuts.** The Today page, the today button, Ctrl+T and Ctrl+Shift+T have left the
-  window for now. Your daily notes are untouched and open like any other note. The code that carries tasks from day to
-  day stays in Jott's core, unused, so it can come back without being rewritten.
-- **+ note no longer suggests a dated name** in `daily/`. It suggests `Untitled`, as everywhere else.
-- **The status line along the bottom of the window.** Its words are in the sidebar's status item, and its details are
-  in that item's popover.
+- **Ctrl+L in the editor** opens the chat instead of selecting the line.
 
 ## Not yet tried on Windows
 
-Everything above was built and checked in the browser harness and the automated tests. Nothing has run in the real
-Windows app yet. `docs/testing-on-windows.md` §2b-zm is the sheet for that check.
+Everything above was built and checked against a fake server, in the automated tests and in the browser harness.
+Nothing has talked to a real model server from the Windows app yet. `docs/testing-on-windows.md` §2b-zn is the sheet
+for that check.

@@ -1086,6 +1086,36 @@ Design: [`docs/superpowers/specs/2026-12-02-ui-rework-design.md`](superpowers/sp
     like any other note.
 11. **Dark mode.** Switch Windows to dark mode and repeat 1, 3 and 7 to look for unreadable text or white flashes.
 
+## 2b-zn. Since 0.2.0: ask your notes
+
+Design: [`docs/superpowers/specs/2026-12-02-chat-design.md`](superpowers/specs/2026-12-02-chat-design.md). You need a
+model server running somewhere you can reach. LM Studio with a tool-calling model (for example a Qwen3 or Llama 3.1
+instruct model) is the quickest to set up.
+
+1. **Settings → Chat.** Enter the server address (LM Studio: `http://localhost:1234/v1`). Press *Test connection*: it
+   says *Connected · N models* and the model box offers them. Pick one and *Save*. Then try a wrong port: the test says
+   no server answered.
+2. **Token.** If your server needs a token, type it and *Save*: the field empties and says *A token is saved*. Open
+   Windows Credential Manager → Windows Credentials: there is an entry for `chat-endpoint` under Jott. Check that no
+   file in Jott's data folder contains the token: `%APPDATA%\jott\chat.json` holds the address and model only.
+   *Remove* deletes the entry.
+3. **Consent.** Open a folder, press Ctrl+L, ask something. Before anything is sent, the panel names the server and
+   says where it is. *Not now* puts the question back. *Allow* sends it. Ask again: no second question. Open another
+   folder and ask: it asks again.
+4. **An answer.** Ask about something you know is in a note. Check that the steps appear above the answer while it is
+   written, that the answer cites the note, and that clicking the citation opens it.
+5. **Stop and New chat.** Ask something long and press *Stop*: the answer ends at once and says *Stopped*. The + starts
+   a fresh conversation.
+6. **A model without tools.** Load a model with no tool calling (or untick *Let the model search…*). The answer still
+   cites notes, and with an unticked box no notice appears. With a model that refuses tools, a notice says so.
+7. **Escape.** With a note open, click into the chat's input and press Escape: the cursor goes back to the note, and
+   the note stays open.
+8. **Ctrl+L in the editor** opens and closes the chat and does not select the line.
+9. **Ranking server (optional).** If you run llama.cpp with `--reranking` or TEI, set it under *External ranking
+   model*, *Test connection*, and ask a question that needs several notes. The steps may show *ranked N notes*.
+10. **Company network.** If your server is behind the company proxy, *Test connection* should work wherever the
+    browser trusts the server's certificate.
+
 ## 4. The question only Windows can answer: write-lock contention
 
 np takes a lock on the workspace while it indexes, and on Windows that lock is a file others cannot open.
