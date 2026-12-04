@@ -10,6 +10,7 @@ pub mod app_paths;
 pub mod chat;
 pub mod daily;
 pub mod diagnostics;
+pub mod embed_server;
 pub mod hashes;
 pub mod history;
 pub mod ipc;

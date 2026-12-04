@@ -46,6 +46,7 @@
   import type { ConsentOutcome } from './lib/ipc'
   import type { ModelFacts } from './lib/modelStatus'
   import { downloading as modelsMoving, MODELS_INTRO_KEY, needsSwitchingOn, showModelsIntro } from './lib/models'
+  import { serverConsentSentence } from './lib/embedServer'
   import { downloadSentence, initialWatch, readMarker, type WatchState } from './lib/downloadWatch'
   import { openUrl } from '@tauri-apps/plugin-opener'
   import { getCurrentWindow } from '@tauri-apps/api/window'
@@ -84,6 +85,18 @@
 
   let status = $state<Status | null>(null)
   let consent = $state<Extract<IngestEvent, { needsConsent: unknown }>['needsConsent'] | null>(null)
+  /** np embeds with a server and this folder has not been allowed to send it note text. Asked once per session. */
+  let serverAsk = $state<Extract<IngestEvent, { needsServerConsent: unknown }>['needsServerConsent'] | null>(null)
+  let serverAllowing = $state(false)
+
+  async function allowServer() {
+    serverAllowing = true
+    try {
+      if (await call(() => ipc.embedServerAllow())) serverAsk = null
+    } finally {
+      serverAllowing = false
+    }
+  }
   let npMissing = $state<ipc.NpMissingPayload | null>(null)
   /** One line of what went wrong, in the command's own words (§4). */
   let problem = $state<string | null>(null)
@@ -476,6 +489,7 @@
       consentHelp = null
       lastRefusal = null
       consentOutcome = null
+      serverAsk = null
       prefixOnce = false
       // The offer named one folder's model and one folder's waiting count. Carried across, the banner beside a second
       // folder quotes a `models.list` that was asked about the first.
@@ -1672,6 +1686,7 @@
 
     void ipc.onIngestEvent((event) => {
       if ('needsConsent' in event) consent = event.needsConsent
+      if ('needsServerConsent' in event) serverAsk = event.needsServerConsent
       // Either answer can mean "embedding cannot run": np answers a configuration it dislikes with
       // `configuration-disabled`, and one it cannot parse or complete with a fault that arrives here as `refused`
       // (measured against 0.4.0 for a provider named without a model). Both are worth reading the settings over —
@@ -1980,6 +1995,23 @@
             Open Settings → Models
           </button>
           <button type="button" onclick={() => void answerConsent(false)}>Stay keyword-only</button>
+        </span>
+      </Toast>
+    {/if}
+    {#if serverAsk && vaultName}
+      <Toast kind="consent" testid="server-consent">
+        <p data-testid="server-consent-text">{serverConsentSentence(vaultName, serverAsk.host, serverAsk.place)}</p>
+        <span class="buttons">
+          {#if serverAsk.host}
+            <button type="button" class="primary" data-testid="server-consent-allow" disabled={serverAllowing} onclick={() => void allowServer()}>
+              Allow for this folder
+            </button>
+          {:else}
+            <button type="button" class="primary" data-testid="server-consent-settings" onclick={() => { serverAsk = null; void openSettings('models') }}>
+              Open Settings → Models
+            </button>
+          {/if}
+          <button type="button" data-testid="server-consent-dismiss" onclick={() => (serverAsk = null)}>Not now</button>
         </span>
       </Toast>
     {/if}

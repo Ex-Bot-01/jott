@@ -112,6 +112,34 @@ pub async fn embeddings_enable(client: &NpClient, model: &str) -> Result<EnableA
     .into_answer())
 }
 
+/// What np needs to take its vectors from an embedding server (np 0.10.0). Its address and key are not here: np
+/// reads them only from its environment, which [`NpEnv`](super::client::NpEnv) sets.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServerEmbedding {
+    pub model: String,
+    pub dim: u32,
+    pub prefix_doc: String,
+    pub prefix_query: String,
+}
+
+/// `embeddings.enable` for an embedding server. Unlike the local door, this one names the provider: the person chose
+/// the server in Settings, and np cannot tell from a model name alone that it lives somewhere else.
+pub async fn embeddings_enable_server(client: &NpClient, server: &ServerEmbedding) -> Result<EnableAnswer, NpFault> {
+    let params = json!({
+        "provider": "openai-compatible",
+        "model": server.model,
+        "dim": server.dim,
+        "prefix_doc": server.prefix_doc,
+        "prefix_query": server.prefix_query,
+    });
+    let value = client.request("embeddings.enable", params).await?;
+    Ok(serde_json::from_value::<RawEnableAnswer>(value).map_err(|e| NpFault {
+        code: -32603,
+        message: format!("np answered embeddings.enable in a shape Jott cannot read: {e}"),
+    })?
+    .into_answer())
+}
+
 /// Take the answer back. np switches the provider off and **keeps** `embeddings.model`, because revoking permission
 /// to download is not a licence to erase which model someone chose; Jott reports whatever np says it changed rather
 /// than describing the file from memory.

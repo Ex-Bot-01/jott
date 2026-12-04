@@ -249,6 +249,21 @@ const historyStub = vi.hoisted(() => ({
   status: null as Record<string, unknown> | null,
   restored: [] as Record<string, unknown>[],
 }))
+/** The embedding server row, as core would answer it, and every command the window sent it. */
+const serverStub = vi.hoisted(() => {
+  const fresh = () => ({
+    settings: { baseUrl: '', model: '', dim: null as number | null, prefixDoc: '', prefixQuery: '' },
+    tokenSaved: false,
+    ready: false,
+    host: null as string | null,
+    place: null as string | null,
+    secretError: null,
+    inUse: false,
+    allowedHere: false,
+    npSupports: true,
+  })
+  return { fresh, view: fresh(), calls: [] as { cmd: string; args: Record<string, unknown> }[] }
+})
 
 vi.mock('@tauri-apps/api/core', () => ({
   invoke: (cmd: string, args?: Record<string, unknown>) => {
@@ -689,6 +704,24 @@ vi.mock('@tauri-apps/api/core', () => ({
       case 'chat_warm':
         chatStub.warms += 1
         return Promise.resolve()
+      case 'embed_server_status':
+      case 'embed_server_save':
+      case 'embed_server_set_token':
+      case 'embed_server_test':
+      case 'embed_server_use':
+      case 'embed_server_allow': {
+        serverStub.calls.push({ cmd, args: { ...(args ?? {}) } })
+        const v = serverStub.view
+        if (cmd === 'embed_server_test') return Promise.resolve(1024)
+        if (cmd === 'embed_server_save') {
+          const settings = (args as { settings: typeof v.settings }).settings
+          serverStub.view = { ...v, settings: { ...settings }, ready: Boolean(settings.baseUrl && settings.model && settings.dim), host: 'box.lan:8080', place: 'network' }
+        }
+        if (cmd === 'embed_server_set_token') serverStub.view = { ...v, tokenSaved: Boolean((args as { token: string | null }).token) }
+        if (cmd === 'embed_server_use') serverStub.view = { ...v, inUse: Boolean((args as { on: boolean }).on) }
+        if (cmd === 'embed_server_allow') serverStub.view = { ...v, allowedHere: true }
+        return Promise.resolve(structuredClone(serverStub.view))
+      }
       default:
         return Promise.reject(new Error(`the window asked for a command nobody stubbed: ${cmd}`))
     }
@@ -987,6 +1020,8 @@ describe('the window mounts', () => {
     chatStub.stops = 0
     chatStub.resets = 0
     chatStub.warms = 0
+    serverStub.view = serverStub.fresh()
+    serverStub.calls.length = 0
     // The window asks the desktop for its colour scheme; jsdom has no `matchMedia`, so an unstubbed call is an
     // unhandled error after the test finished — which Vitest counts as a failed run over passing tests.
     media.reset()
@@ -4241,6 +4276,66 @@ describe('the window mounts', () => {
       await vi.waitFor(() => expect(commands).toContain('embedding_model'), { timeout: 2000 })
       await new Promise((resolve) => setTimeout(resolve, 50))
       expect(document.querySelector('[data-testid="models-intro"]')).toBeNull()
+    })
+  })
+
+  describe('the embedding server', () => {
+    const q = (id: string) => document.querySelector(`[data-testid="${id}"]`) as HTMLElement | null
+    const type = (id: string, value: string) => {
+      const input = q(id) as HTMLInputElement
+      input.value = value
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+      mounted?.flush()
+    }
+
+    it('asks once before a folder’s notes go to the server, naming the host and where it is', async () => {
+      scenario.current = 'vault'
+      const { errors } = await start()
+      await vi.waitFor(() => expect(document.querySelector('.tree')).not.toBeNull(), { timeout: 2000 })
+      handlers.get('ingest://event')?.({ needsServerConsent: { host: 'box.lan:8080', place: 'network' } })
+      const card = await vi.waitFor(() => {
+        expect(q('server-consent')).not.toBeNull()
+        return q('server-consent')!
+      })
+      expect(card.textContent).toContain('box.lan:8080 (on your network)')
+      expect(card.textContent).toContain('words only')
+      expect(serverStub.calls.map((c) => c.cmd), 'showing the card allows nothing').not.toContain('embed_server_allow')
+
+      q('server-consent-allow')!.click()
+      await vi.waitFor(() => expect(serverStub.calls.map((c) => c.cmd)).toContain('embed_server_allow'))
+      await vi.waitFor(() => expect(q('server-consent')).toBeNull())
+      expect(errors).toEqual([])
+    })
+
+    it('tests the server, fills in the width, saves the token apart, and only then offers to use it', async () => {
+      scenario.current = 'vault'
+      const { errors } = await start()
+      document.body.dispatchEvent(new KeyboardEvent('keydown', { key: ',', ctrlKey: true, bubbles: true }))
+      await vi.waitFor(() => expect(q('model-server')).not.toBeNull(), { timeout: 2000 })
+      await vi.waitFor(() => expect(q('server-base-url')).not.toBeNull())
+      expect(q('server-use'), 'nothing to use before it is set up').toBeNull()
+
+      type('server-base-url', 'http://box.lan:8080/v1')
+      type('server-model', 'qwen3-embedding')
+      type('server-token', 's3cret')
+      q('server-test')!.click()
+      await vi.waitFor(() => expect(q('server-test-result')?.textContent).toContain('1024 wide'))
+      expect((q('server-dim') as HTMLInputElement).value).toBe('1024')
+      const test = serverStub.calls.find((c) => c.cmd === 'embed_server_test')!
+      expect(test.args).toEqual({ base: 'http://box.lan:8080/v1', model: 'qwen3-embedding', token: 's3cret' })
+
+      q('server-save')!.click()
+      mounted?.flush()
+      await vi.waitFor(() => expect(serverStub.calls.map((c) => c.cmd)).toContain('embed_server_set_token'))
+      const saved = serverStub.calls.find((c) => c.cmd === 'embed_server_save')!
+      expect(saved.args.settings).toEqual({ baseUrl: 'http://box.lan:8080/v1', model: 'qwen3-embedding', dim: 1024, prefixDoc: '', prefixQuery: '' })
+      expect(JSON.stringify(saved.args), 'the token never travels with the settings').not.toContain('s3cret')
+
+      await vi.waitFor(() => expect(q('server-use')).not.toBeNull())
+      q('server-use')!.click()
+      await vi.waitFor(() => expect(q('server-state')?.textContent).toContain('not been allowed yet'))
+      expect(serverStub.calls.find((c) => c.cmd === 'embed_server_use')?.args).toEqual({ on: true })
+      expect(errors).toEqual([])
     })
   })
 

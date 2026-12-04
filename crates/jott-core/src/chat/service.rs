@@ -252,6 +252,10 @@ impl ChatService {
                 self.client.rerank(&endpoint, token, "test", &["test".to_string()]).await?;
                 Ok(Vec::new())
             }
+            Slot::Embed => {
+                self.client.embedding_width(&endpoint, token).await?;
+                Ok(Vec::new())
+            }
         }
     }
 

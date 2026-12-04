@@ -580,6 +580,8 @@ pub struct VaultSession {
     /// Versions and sync. Idle — no git run at all — until history is turned on or the Settings panel asks.
     history: Arc<History>,
     history_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    /// The embedding server from Settings → Models, when the shell attached one. `None` in tests and before attach.
+    embed_server: Mutex<Option<Arc<crate::embed_server::EmbedServer>>>,
 }
 
 /// What Jott itself is doing about the reranker's bytes. np's marker says what np is doing; this says which child
@@ -700,7 +702,13 @@ impl VaultSession {
             embedding_job: Arc::new(Mutex::new(RerankerJob::default())),
             history: Arc::new(History::new(&crate::vault::store::to_abs(vault), &data)),
             history_task: Mutex::new(None),
+            embed_server: Mutex::new(None),
         });
+        // np's config may already name a server. Until the shell attaches Jott's server settings, nothing here is
+        // allowed to send it note text.
+        if server_named(np_config.as_deref()) {
+            session.queue.set_remote(crate::ingest::queue::RemoteGate::Held { host: None, place: None });
+        }
         session.start_watching();
         session.start_history();
         session
@@ -1132,10 +1140,14 @@ impl VaultSession {
             }
         }
         let queue = self.queue.report().await;
-        let embeddings = match self.queue.consent() {
-            crate::vault::store::Consent::Granted => "on",
-            crate::vault::store::Consent::Declined => "off: the person declined",
-            crate::vault::store::Consent::Undecided => "off: not set up yet",
+        let embeddings = match (self.queue.remote(), self.queue.consent()) {
+            (crate::ingest::queue::RemoteGate::Allowed, _) => "on: an embedding server",
+            (crate::ingest::queue::RemoteGate::Held { .. }, _) => {
+                "off: this folder has not been allowed to use the embedding server"
+            }
+            (_, crate::vault::store::Consent::Granted) => "on",
+            (_, crate::vault::store::Consent::Declined) => "off: the person declined",
+            (_, crate::vault::store::Consent::Undecided) => "off: not set up yet",
         };
         let reranker = self.reranker_status().await;
         let ranking_model = match (reranker.supported, reranker.present) {
@@ -1215,6 +1227,9 @@ impl VaultSession {
     ) -> Result<SearchResults, crate::np::NpFault> {
         let started = std::time::Instant::now();
         let mut declined: Option<String> = None;
+        // A folder that has not been allowed to use the embedding server must not send it the query either.
+        let held = matches!(self.queue.remote(), crate::ingest::queue::RemoteGate::Held { .. });
+        let mode = if held { crate::np::Mode::Keyword } else { mode };
         let mut answer = self.pool.search_within(&self.vault, query, limit, prefix, mode, rerank, deadline).await;
         if let Err(fault) = &answer {
             if rerank && crate::np::rerank::is_rerank_refusal(fault.code, &fault.message) {
@@ -1253,7 +1268,11 @@ impl VaultSession {
             indexed: answer.indexed,
             keyword_used: answer.keyword_used,
             semantic_used: answer.semantic_used,
-            notice: answer.note,
+            notice: if held {
+                Some("Searched by words only: this folder has not been allowed to use the embedding server.".to_string())
+            } else {
+                answer.note
+            },
             prefix_used: answer.prefix_used,
             prefix_terms: answer.prefix_terms,
             rerank,
@@ -1665,6 +1684,110 @@ impl VaultSession {
             }));
         }
         self.embedding_model().await
+    }
+
+    /// Give this session Jott's embedding server settings, and tell np and the queue what they mean for this folder.
+    pub async fn attach_embed_server(&self, server: Arc<crate::embed_server::EmbedServer>) {
+        *guarded(&self.embed_server) = Some(server);
+        self.refresh_remote().await;
+    }
+
+    /// Decide, from np's config and Jott's server settings, whether this folder embeds locally, with the server, or
+    /// not at all until somebody allows it; then tell the pool (which variables np children get) and the queue
+    /// (whether owed work runs). Called whenever any of those three facts may have moved.
+    pub async fn refresh_remote(&self) {
+        use crate::ingest::queue::RemoteGate;
+        let server = guarded(&self.embed_server).clone();
+        let (gate, env) = if !server_named(self.np_config.as_deref()) {
+            (RemoteGate::Local, crate::np::client::NpEnv::default())
+        } else {
+            match server {
+                Some(s) if s.np_settings().is_some() && s.allowed(&self.vault) => (RemoteGate::Allowed, s.env_for(&self.vault)),
+                Some(s) => {
+                    let host = s.np_settings().and_then(|_| s.host());
+                    let place = host.as_deref().map(crate::chat::place);
+                    (RemoteGate::Held { host, place }, crate::np::client::NpEnv::default())
+                }
+                None => (RemoteGate::Held { host: None, place: None }, crate::np::client::NpEnv::default()),
+            }
+        };
+        if self.pool.set_env(env).await {
+            self.local(LocalRecord::new("embed-server").with_detail(match &gate {
+                RemoteGate::Allowed => "np restarted with the embedding server's address".to_string(),
+                _ => "np restarted without the embedding server's address".to_string(),
+            }));
+        }
+        self.queue.set_remote(gate);
+    }
+
+    /// Does this np take vectors from a server? np 0.10.0 added the provider without a new method, so the version
+    /// is the only sign.
+    pub fn np_takes_embed_server(&self) -> bool {
+        crate::np::handshake::check_version(&self.pool.info().version).is_ok_and(|v| v >= (0, 10, 0))
+    }
+
+    /// Settings → Models' *Use this server* and *Stop using it*. On: np's `embeddings.enable` with the server's model,
+    /// width and prefixes. Off: back to the local model when its bytes are here, embeddings off otherwise.
+    pub async fn use_embed_server(&self, on: bool) -> Result<(), IpcError> {
+        if on && !self.np_takes_embed_server() {
+            return Err(IpcError {
+                kind: ErrorKind::NpTooOld,
+                message: format!(
+                    "np {} cannot take vectors from a server. Jott needs np 0.10.0 or newer for that.",
+                    self.pool.info().version
+                ),
+            });
+        }
+        let server = guarded(&self.embed_server).clone();
+        let started = std::time::Instant::now();
+        let writer = self.pool.writer().await.map_err(|e| IpcError { kind: ErrorKind::NpGone, message: e.to_string() })?;
+        let answer = if on {
+            let Some(settings) = server.as_ref().and_then(|s| s.np_settings()) else {
+                return Err(IpcError {
+                    kind: ErrorKind::Io,
+                    message: "Set the server's address, model and width before using it.".to_string(),
+                });
+            };
+            crate::np::methods::embeddings_enable_server(&writer, &settings).await
+        } else {
+            let local = crate::ingest::consent::builtin_default_model().id;
+            let present = self.pool.models_list(&self.vault).await.is_ok_and(|l| l.artifact_present(local));
+            if present {
+                crate::np::methods::embeddings_enable(&writer, local).await
+            } else {
+                crate::np::methods::embeddings_disable(&writer).await
+            }
+        };
+        match &answer {
+            Ok(_) => self.record("embeddings.enable", started.elapsed(), "applied"),
+            Err(fault) => self.record_fault("embeddings.enable", started.elapsed(), fault.code, &fault.message),
+        }
+        answer.map_err(|fault| IpcError::np_fault(&fault))?;
+        self.local(LocalRecord::new("embed-server").with_detail(if on { "in use" } else { "no longer in use" }));
+        self.refresh_remote().await;
+        Ok(())
+    }
+
+    /// The consent card's *Allow*: note text from this folder may go to the server's host. Owed work starts at once.
+    pub async fn allow_embed_server(&self) -> Result<(), IpcError> {
+        let Some(server) = guarded(&self.embed_server).clone() else {
+            return Err(IpcError { kind: ErrorKind::Io, message: "No embedding server is set up.".to_string() });
+        };
+        server.allow(&self.vault).map_err(|f| IpcError { kind: ErrorKind::Io, message: f.message })?;
+        self.local(LocalRecord::new("embed-server").with_detail(format!("allowed for {}", server.host().unwrap_or_default())));
+        self.refresh_remote().await;
+        Ok(())
+    }
+
+    /// The embedding server row, with what it means for the open folder.
+    pub fn embed_server_view(&self) -> Option<EmbedServerView> {
+        let server = guarded(&self.embed_server).clone()?;
+        Some(EmbedServerView {
+            status: server.status(),
+            in_use: server_named(self.np_config.as_deref()),
+            allowed_here: server.allowed(&self.vault),
+            np_supports: self.np_takes_embed_server(),
+        })
     }
 
     /// Settings → Models' Cancel button: stop whichever download Jott started for `which` (`embedding` or `reranker`).
@@ -2511,6 +2634,34 @@ pub fn np_absent() -> (NpSource, NpInfo) {
         progress: false,
     };
     (NpSource::Env(std::ffi::OsString::from("np").into()), info)
+}
+
+/// Whether np's config names an embedding server as its provider.
+fn server_named(np_config: Option<&std::path::Path>) -> bool {
+    np_config
+        .and_then(crate::ingest::consent::embedding_provider_named)
+        .is_some_and(|p| p.eq_ignore_ascii_case("openai-compatible"))
+}
+
+/// Settings → Models' embedding server row: the settings, plus what they mean for the open folder.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct EmbedServerView {
+    #[serde(flatten)]
+    pub status: crate::embed_server::EmbedServerStatus,
+    /// np's config names the server as its provider.
+    pub in_use: bool,
+    /// The open folder may send note text to the server's host.
+    pub allowed_here: bool,
+    /// This np can take vectors from a server (0.10.0 or newer).
+    pub np_supports: bool,
+}
+
+impl EmbedServerView {
+    /// The row with no folder open: nothing is in use or allowed that Jott could know about.
+    pub fn without_folder(status: crate::embed_server::EmbedServerStatus) -> Self {
+        Self { status, in_use: false, allowed_here: false, np_supports: false }
+    }
 }
 
 /// What the registry remembers, beside the tree: the recents menu and the consent decision (§12).

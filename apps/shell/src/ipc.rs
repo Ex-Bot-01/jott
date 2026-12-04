@@ -8,6 +8,7 @@
 
 use jott_core::about::AboutInfo;
 use jott_core::chat::{ChatFailure, ChatService, ChatSettingsDto, ChatStatus, TurnDto};
+use jott_core::embed_server::{EmbedServer, EmbedServerSettings};
 use jott_core::llm::{Slot, SystemSecrets};
 use jott_core::app_paths::app_data_dir;
 use jott_core::sync::guarded;
@@ -16,7 +17,8 @@ use jott_core::history::HistoryStatus;
 use jott_core::ingest::consent::np_config_path;
 use jott_core::ingest::queue::ConsentOffer;
 use jott_core::ipc::{
-    self, ConsentAnswerDto, ConsentHelp, Diagnostics, EmbeddingModelStatus, EmbeddingsStatus, IpcError, NpMissingPayload,
+    self, ConsentAnswerDto, ConsentHelp, Diagnostics, EmbedServerView, EmbeddingModelStatus, EmbeddingsStatus, IpcError,
+    NpMissingPayload,
     RerankerStatus,
     ItemsDto, ItemsQuery, NoteContent, RegistryInfo, RenameOutcome, SearchResults, TodayOutcome, VaultListing,
     VaultSession, WriteResult,
@@ -59,6 +61,8 @@ pub struct App {
     warm: Mutex<Option<Arc<NpClient>>>,
     /// The chat's settings, conversation and Stop. Its tokens live in the operating system's credential store.
     chat: Arc<ChatService>,
+    /// Settings → Models' embedding server, attached to every session so each folder knows whether it may use it.
+    embed_server: Arc<EmbedServer>,
 }
 
 impl App {
@@ -70,8 +74,10 @@ impl App {
         let store = VaultStore::new(data.clone());
         let journal = Arc::new(Journal::open(&data));
         let chat = Arc::new(ChatService::open(&data, Arc::new(SystemSecrets)));
+        let embed_server = Arc::new(EmbedServer::open(&data, Arc::new(SystemSecrets)));
         App {
             chat,
+            embed_server,
             store,
             data,
             np_bundle,
@@ -185,6 +191,7 @@ impl App {
         let session =
             VaultSession::open_in_with(source, info, warm, path, consent, np_config_path(), self.data.clone())
                 .with_journal(self.journal.clone());
+        session.attach_embed_server(self.embed_server.clone()).await;
         bridge(handle, &session);
 
         let previous = guarded(&self.session).replace(session.clone());
@@ -697,6 +704,69 @@ pub fn close_for_quit(handle: &AppHandle) {
 // The commands above are the whole surface, and `main.rs` registers them by name. `src/lib/ipc.ts` is the
 // other half of that list: a name added on one side only shows up as `Command not found` in the window, so
 // keep the two in step — the payload *shapes* they share are pinned by `crates/jott-core/tests/ipc_surface.rs`.
+
+// ---- Settings → Models' embedding server: one call into `jott_core::embed_server`, then the open folder is told. ----
+
+fn embed_server_view(app: &App) -> EmbedServerView {
+    app.current()
+        .ok()
+        .and_then(|session| session.embed_server_view())
+        .unwrap_or_else(|| EmbedServerView::without_folder(app.embed_server.status()))
+}
+
+fn as_chat_failure(error: IpcError) -> ChatFailure {
+    ChatFailure { kind: "np", message: error.message, hosts: Vec::new() }
+}
+
+#[tauri::command]
+pub fn embed_server_status(app: State<'_, App>) -> EmbedServerView {
+    embed_server_view(&app)
+}
+
+/// Saves the settings. While np is using the server, np is told the new model, width and prefixes too, which makes it
+/// embed every note again; the window says so before it calls this.
+#[tauri::command]
+pub async fn embed_server_save(settings: EmbedServerSettings, app: State<'_, App>) -> Result<EmbedServerView, ChatFailure> {
+    app.embed_server.save_settings(settings)?;
+    if let Ok(session) = app.current() {
+        if session.embed_server_view().is_some_and(|v| v.in_use && v.status.ready) {
+            session.use_embed_server(true).await.map_err(as_chat_failure)?;
+        } else {
+            session.refresh_remote().await;
+        }
+    }
+    Ok(embed_server_view(&app))
+}
+
+/// Saves the token, or removes it when `token` is null or blank. It goes straight to the credential store.
+#[tauri::command]
+pub async fn embed_server_set_token(token: Option<String>, app: State<'_, App>) -> Result<EmbedServerView, ChatFailure> {
+    app.embed_server.set_token(token.as_deref())?;
+    if let Ok(session) = app.current() {
+        session.refresh_remote().await;
+    }
+    Ok(embed_server_view(&app))
+}
+
+/// Embeds the fixed word `test` and answers the width of the server's vectors.
+#[tauri::command]
+pub async fn embed_server_test(base: String, model: String, token: Option<String>, app: State<'_, App>) -> Result<u32, ChatFailure> {
+    app.embed_server.test(&base, &model, token.as_deref()).await
+}
+
+/// *Use this server* (`on: true`) and *Stop using it* (`on: false`).
+#[tauri::command]
+pub async fn embed_server_use(on: bool, app: State<'_, App>) -> Result<EmbedServerView, IpcError> {
+    app.current()?.use_embed_server(on).await?;
+    Ok(embed_server_view(&app))
+}
+
+/// The consent card's *Allow*: note text from the open folder may go to the server's host.
+#[tauri::command]
+pub async fn embed_server_allow(app: State<'_, App>) -> Result<EmbedServerView, IpcError> {
+    app.current()?.allow_embed_server().await?;
+    Ok(embed_server_view(&app))
+}
 
 // ---- Chat: each command is one call into `jott_core::chat::ChatService`. ----
 

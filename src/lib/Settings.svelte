@@ -15,6 +15,7 @@
   import type { HistoryAction } from './history'
   import HistorySection from './HistorySection.svelte'
   import ChatSection from './ChatSection.svelte'
+  import EmbedServerSection from './EmbedServerSection.svelte'
   import About from './About.svelte'
   import type { AboutInfo } from './ipc'
   import { openUrl } from '@tauri-apps/plugin-opener'
@@ -218,7 +219,7 @@
     <legend>Models</legend>
     <p class="quiet">
       Both run on this computer, and neither is downloaded until you press its button. Each is stored with this folder’s
-      index by note-processor.
+      index by note-processor. The embedding model can also come from a server you run, below.
     </p>
     {#each modelRows as row (row.which)}
       <div class="model" data-testid="model-{row.which}" data-ready={row.ready}>
@@ -244,6 +245,7 @@
         {/if}
       </div>
     {/each}
+    <EmbedServerSection />
     {#if reranker && reranker.supported && reranker.present !== true && reranker.busy === null}
       <details class="advanced" open={reranker.error !== null}>
         <summary>Download the ranking model with your browser instead</summary>

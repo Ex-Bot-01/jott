@@ -58,10 +58,45 @@ pub struct NpClient {
 /// now has an option to have real np's manners (`require_args`), and `tests/np_serve_args.rs` uses it.
 const SERVE_ARGS: [&str; 1] = ["serve"];
 
-fn command_for(np: &Path) -> Command {
+fn command_for(np: &Path, env: &NpEnv) -> Command {
     let mut c = np_command(np);
     c.args(SERVE_ARGS);
+    env.apply(&mut c);
     c
+}
+
+/// The variables np reads to reach an embedding server. Jott decides them for every np it starts: a child inherits
+/// none of Jott's own, and gets them only through [`NpEnv`], because a value left in somebody's shell must not send
+/// note text to a server nobody was asked about.
+pub const EMBED_BASE_URL: &str = "NP_EMBED_BASE_URL";
+pub const EMBED_API_KEY: &str = "NP_EMBED_API_KEY";
+
+/// What one `np serve` child is told about an embedding server. The default tells it nothing.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct NpEnv {
+    pub embed_base_url: Option<String>,
+    pub embed_api_key: Option<String>,
+}
+
+impl NpEnv {
+    fn apply(&self, cmd: &mut Command) {
+        if let Some(base) = &self.embed_base_url {
+            cmd.env(EMBED_BASE_URL, base);
+        }
+        if let Some(key) = &self.embed_api_key {
+            cmd.env(EMBED_API_KEY, key);
+        }
+    }
+}
+
+/// Never prints the key, so a pool or a session can be logged with `{:?}` without carrying it.
+impl std::fmt::Debug for NpEnv {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("NpEnv")
+            .field("embed_base_url", &self.embed_base_url)
+            .field("embed_api_key", &self.embed_api_key.as_ref().map(|_| "<set>"))
+            .finish()
+    }
 }
 
 /// np, ready for arguments: the stand-in script or the real binary, never with a console window of its own.
@@ -77,6 +112,8 @@ pub(crate) fn np_command(np: &Path) -> Command {
     } else {
         Command::new(np)
     };
+    c.env_remove(EMBED_BASE_URL);
+    c.env_remove(EMBED_API_KEY);
     // np is a console program, and on Windows starting one from a GUI process gives it a console of its own:
     // a black window titled `...\np\np.exe`, one per connection, open for as long as Jott runs. Nothing about
     // that is an error — it is our background helper making the user wonder whether they just opened a terminal.
@@ -131,7 +168,12 @@ fn last_words(raw: &str, budget: usize) -> String {
 
 impl NpClient {
     pub async fn spawn(np: &Path) -> Result<NpClient, NpError> {
-        let mut cmd = command_for(np);
+        Self::spawn_with(np, &NpEnv::default()).await
+    }
+
+    /// [`Self::spawn`], telling the child what [`NpEnv`] says about an embedding server.
+    pub async fn spawn_with(np: &Path, env: &NpEnv) -> Result<NpClient, NpError> {
+        let mut cmd = command_for(np, env);
         let mut child = cmd
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())

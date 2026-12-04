@@ -10,6 +10,7 @@ use std::sync::Mutex;
 pub enum Slot {
     Chat,
     Rerank,
+    Embed,
 }
 
 impl Slot {
@@ -18,14 +19,16 @@ impl Slot {
         match self {
             Slot::Chat => "chat-endpoint",
             Slot::Rerank => "rerank-endpoint",
+            Slot::Embed => "embed-endpoint",
         }
     }
 
-    /// The window's name for a slot: `chat` or `rerank`.
+    /// The window's name for a slot: `chat`, `rerank` or `embed`.
     pub fn from_label(label: &str) -> Option<Slot> {
         match label {
             "chat" => Some(Slot::Chat),
             "rerank" => Some(Slot::Rerank),
+            "embed" => Some(Slot::Embed),
             _ => None,
         }
     }

@@ -7,7 +7,7 @@
 pub mod local;
 mod service;
 mod session;
-pub use service::{Allowed, ChatConfig, ChatFailure, ChatService, ChatSettingsDto, ChatStatus, Here, HostAsk, Place, TurnDto};
+pub use service::{place, Allowed, ChatConfig, ChatFailure, ChatService, ChatSettingsDto, ChatStatus, Here, HostAsk, Place, TurnDto};
 pub use session::SessionNotes;
 pub mod tools;
 

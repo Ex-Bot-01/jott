@@ -134,6 +134,32 @@ impl LlmClient {
         let text = read_ok(response, &url, false).await?;
         parse_rerank(&text, documents.len())
     }
+
+    /// The width of the vectors an embedding server answers with, found by embedding the fixed word `test`. This is
+    /// the embedding row's connection test, so no note text is ever in it.
+    pub async fn embedding_width(&self, endpoint: &Endpoint, token: Option<&str>) -> Result<usize, LlmError> {
+        let url = endpoint.url("embeddings");
+        let body = json!({ "model": endpoint.model, "input": ["test"] });
+        let response = self.request(reqwest::Method::POST, &url, token).json(&body).send().await.map_err(unreachable)?;
+        let text = read_ok(response, &url, false).await?;
+        parse_width(&text)
+    }
+}
+
+/// Reads `{data: [{embedding: [...]}]}`, the OpenAI shape np itself expects, and answers the first vector's width.
+pub(crate) fn parse_width(body: &str) -> Result<usize, LlmError> {
+    let value: Value = serde_json::from_str(body).map_err(|e| LlmError::Malformed(e.to_string()))?;
+    let vector = value
+        .get("data")
+        .and_then(Value::as_array)
+        .and_then(|data| data.first())
+        .and_then(|first| first.get("embedding"))
+        .and_then(Value::as_array)
+        .ok_or_else(|| LlmError::Malformed("no data[0].embedding in the answer".into()))?;
+    if vector.is_empty() || !vector.iter().all(Value::is_number) {
+        return Err(LlmError::Malformed("data[0].embedding is not a list of numbers".into()));
+    }
+    Ok(vector.len())
 }
 
 /// Reads `{results: [{index, relevance_score}]}`. TEI answers a bare list with `score`. Indexes outside what was sent
@@ -192,5 +218,13 @@ mod tests {
         let tei = r#"[{"index":1,"score":0.4},{"index":0,"score":0.6}]"#;
         assert_eq!(parse_rerank(tei, 2).unwrap().iter().map(|r| r.index).collect::<Vec<_>>(), vec![0, 1]);
         assert!(parse_rerank(r#"{"nope":1}"#, 2).is_err());
+    }
+
+    #[test]
+    fn the_width_is_the_first_vectors_length_and_anything_else_is_malformed() {
+        assert_eq!(parse_width(r#"{"data":[{"index":0,"embedding":[0.1,-0.2,0.3]}]}"#).unwrap(), 3);
+        for bad in [r#"{"data":[]}"#, r#"{"data":[{"embedding":[]}]}"#, r#"{"data":[{"embedding":["a"]}]}"#, "nope"] {
+            assert!(matches!(parse_width(bad), Err(LlmError::Malformed(_))), "{bad}");
+        }
     }
 }

@@ -19,6 +19,9 @@ FAKE_NP_SCENARIO (JSON):
   record                a file path: one JSON line per request received, `{"method", "params"}`.
                         Two connections append to it, so a test can read what np was asked for and
                         in what order.
+  record_env            with `record`, each line also carries `"embed_base"` and `"embed_key"`: what this
+                        child was told in NP_EMBED_BASE_URL and NP_EMBED_API_KEY (null when unset), so a
+                        test can see which children were allowed to reach an embedding server.
   require_mode          refuse a `search` whose mode is not this one, naming what arrived
   cli_fail              {"models fetch" | "models install": sentence} — the one-shot command prints `np: <sentence>`
                         on stderr and exits 1, as np 0.7.0 does when a fetch cannot reach its origin
@@ -80,8 +83,12 @@ def record(method, params):
         return
     # Opened per line on purpose: the writer and reader connections both append, and a short
     # O_APPEND write keeps one call inside one line.
+    line = {"method": method, "params": params}
+    if SCENARIO.get("record_env"):
+        line["embed_base"] = os.environ.get("NP_EMBED_BASE_URL")
+        line["embed_key"] = os.environ.get("NP_EMBED_API_KEY")
     with open(path, "a") as fh:
-        fh.write(json.dumps({"method": method, "params": params}) + "\n")
+        fh.write(json.dumps(line) + "\n")
 
 
 def write(obj):
