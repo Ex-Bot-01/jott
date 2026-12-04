@@ -1765,6 +1765,16 @@ impl VaultSession {
         answer.map_err(|fault| IpcError::np_fault(&fault))?;
         self.local(LocalRecord::new("embed-server").with_detail(if on { "in use" } else { "no longer in use" }));
         self.refresh_remote().await;
+        // Another model means another vector space: every note is owed again, and the queue decides whether that work
+        // goes to the server, waits for this folder's answer, or runs here.
+        let forgotten = {
+            let mut stamps = guarded(&self.stamps);
+            let forgotten = stamps.forget_embedded();
+            let _ = stamps.save();
+            forgotten
+        };
+        self.local(LocalRecord::new("embed-server").with_detail(format!("{forgotten} notes to embed again")));
+        self.ingest_all();
         Ok(())
     }
 
