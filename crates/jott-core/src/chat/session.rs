@@ -14,9 +14,10 @@ pub struct SessionNotes {
 
 impl Notes for SessionNotes {
     async fn search(&self, query: &str, limit: u8, rerank: bool) -> Result<Found, String> {
-        let results = self.session.search(query, limit, false, &self.mode, rerank).await.map_err(|e| e.message)?;
+        let results = self.session.search_for_chat(query, limit, &self.mode, rerank).await.map_err(|e| e.message)?;
         Ok(Found {
             reranked: results.rerank.as_ref().is_some_and(|r| r.ran),
+            note: results.rerank.as_ref().filter(|r| r.reason.as_deref() == Some("timeout")).and_then(|r| r.notice.clone()),
             hits: results
                 .hits
                 .into_iter()

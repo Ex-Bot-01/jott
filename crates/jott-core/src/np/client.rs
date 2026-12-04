@@ -18,6 +18,24 @@ use tokio::sync::{broadcast, mpsc, oneshot, Mutex};
 
 type Pending = Mutex<HashMap<i64, oneshot::Sender<Result<Value, NpFault>>>>;
 
+/// A request Jott stopped waiting for while np was still working on it. np answers one request per connection, so
+/// until that answer arrives every later request sits behind it inside np; keeping it here is what lets the next
+/// caller wait for it openly, under its own deadline, instead of starting a clock np cannot meet.
+struct Abandoned {
+    method: String,
+    since: std::time::Instant,
+    answer: oneshot::Receiver<Result<Value, NpFault>>,
+}
+
+/// How long a call may take before Jott stops waiting on it, as one sentence that callers can recognise:
+/// [`is_timeout`] is how the chat tells "np was slow" from "np said no".
+pub const TIMEOUT_CODE: i32 = -32001;
+
+/// Whether a fault is Jott giving up on np rather than np answering with a refusal.
+pub fn is_timeout(fault: &NpFault) -> bool {
+    fault.code == TIMEOUT_CODE
+}
+
 pub struct NpClient {
     /// Taken on shutdown, which ends the writer task and closes np's stdin.
     writer: Mutex<Option<mpsc::UnboundedSender<String>>>,
@@ -28,6 +46,7 @@ pub struct NpClient {
     /// Set once np's stdout ended: the child is gone, and every request still owed an answer
     /// never will get one. The pool reads this to decide when a connection needs replacing.
     closed: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    abandoned: std::sync::Mutex<Option<Abandoned>>,
 }
 
 /// What we ask np to do: answer JSON-RPC 2.0 on stdin and stdout.
@@ -213,6 +232,7 @@ impl NpClient {
             notes: notes_tx,
             child: Mutex::new(Some(child)),
             closed,
+            abandoned: std::sync::Mutex::new(None),
         })
     }
 
@@ -224,6 +244,19 @@ impl NpClient {
 
     pub fn notifications(&self) -> broadcast::Receiver<ProgressNote> {
         self.notes.subscribe()
+    }
+
+    /// How long np has been working on a request Jott stopped waiting for, if it still is. The pool replaces a
+    /// connection whose abandoned request has gone unanswered for too long: by then the child is wedged, not slow.
+    pub fn abandoned_for(&self) -> Option<Duration> {
+        let mut slot = self.abandoned.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let held = slot.as_mut()?;
+        let answered = !matches!(held.answer.try_recv(), Err(oneshot::error::TryRecvError::Empty));
+        if answered {
+            *slot = None;
+            return None;
+        }
+        slot.as_ref().map(|held| held.since.elapsed())
     }
 
     /// Ask np something and wait as long as this kind of call is allowed to take. See [`deadline_for`].
@@ -248,7 +281,12 @@ impl NpClient {
             }
             pending.insert(id, tx);
         }
+        let deadline = limit.map(|wait| tokio::time::Instant::now() + wait);
         let writer = self.writer.lock().await;
+        if let Err(fault) = self.wait_for_abandoned(method, deadline).await {
+            self.pending.lock().await.remove(&id);
+            return Err(fault);
+        }
         let Some(writer) = writer.as_ref() else {
             return Err(NpFault { code: -32603, message: "np's stdin is closed".into() });
         };
@@ -260,23 +298,23 @@ impl NpClient {
         // step depends on that), and np answers one request per connection regardless.
         // Two layers of result here: whether the channel delivered anything at all, and what np said inside it.
         // The `?` below takes the first layer; the second is the caller's answer.
-        let answer = match limit {
-            None => rx.await.map_err(|_| NpFault {
-                code: -32603,
-                message: format!("np ended while answering {method}"),
-            }),
-            Some(wait) => match tokio::time::timeout(wait, rx).await {
+        let mut rx = rx;
+        let answer = match (limit, deadline) {
+            (Some(wait), Some(deadline)) => match tokio::time::timeout_at(deadline, &mut rx).await {
                 Ok(inside) => inside.map_err(|_| NpFault {
                     code: -32603,
                     message: format!("np ended while answering {method}"),
                 }),
                 Err(_elapsed) => {
-                    // Nobody is owed this answer any more, so stop the reader from holding it (and the id map
-                    // from holding a sender that will never be read). The child keeps its request — np may well
-                    // still be working on it — and later calls go through on the same connection.
-                    self.pending.lock().await.remove(&id);
+                    // np keeps the request and will answer it in its own time. The receiver is kept so the next
+                    // caller can wait for that answer rather than queue behind it without knowing.
+                    *self.abandoned.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(Abandoned {
+                        method: method.to_string(),
+                        since: std::time::Instant::now(),
+                        answer: rx,
+                    });
                     Err(NpFault {
-                        code: -32603,
+                        code: TIMEOUT_CODE,
                         message: format!(
                             "np did not answer {method} within {} s and Jott stopped waiting",
                             wait.as_secs().max(1)
@@ -284,8 +322,39 @@ impl NpClient {
                     })
                 }
             },
+            _ => rx.await.map_err(|_| NpFault {
+                code: -32603,
+                message: format!("np ended while answering {method}"),
+            }),
         }?;
         answer
+    }
+
+    /// Wait, within the caller's deadline, for np to finish a request Jott gave up on earlier. Called with the stdin
+    /// lock held, so nothing else can be written while np is still busy.
+    async fn wait_for_abandoned(&self, method: &str, deadline: Option<tokio::time::Instant>) -> Result<(), NpFault> {
+        let held = self.abandoned.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).take();
+        let Some(mut held) = held else { return Ok(()) };
+        let done = match deadline {
+            None => {
+                let _ = (&mut held.answer).await;
+                true
+            }
+            Some(deadline) => tokio::time::timeout_at(deadline, &mut held.answer).await.is_ok(),
+        };
+        if done {
+            return Ok(());
+        }
+        let busy_for = held.since.elapsed().as_secs();
+        let earlier = held.method.clone();
+        *self.abandoned.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(held);
+        Err(NpFault {
+            code: TIMEOUT_CODE,
+            message: format!(
+                "np is still working on an earlier {earlier} that Jott stopped waiting for ({busy_for} s ago), \
+                 so {method} could not start"
+            ),
+        })
     }
 
     /// Ask np to end, then close stdin. Exit 0 at EOF is normal, not a crash.

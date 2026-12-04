@@ -161,6 +161,8 @@ impl IpcError {
                 message: format!("{message} — Jott needs np {} or newer", version_text()),
             },
             crate::np::SHAPE_FAULT_CODE => ErrorKind::NpShape,
+            // np is there and still busy; to the window that reads the same as no answer at all.
+            crate::np::client::TIMEOUT_CODE => ErrorKind::NpGone,
             // Ours or np's, `-32603` means no usable answer came — and after issue #11 it can no longer also mean
             // "an answer came that we could not read", which is what made this arm lie about np being absent.
             -32603 => ErrorKind::NpGone,
@@ -1106,19 +1108,70 @@ impl VaultSession {
         rerank: bool,
     ) -> Result<SearchResults, IpcError> {
         let mode = crate::np::Mode::from_label(mode).ok_or_else(|| IpcError::bad_mode(mode))?;
+        self.search_np(query, limit, prefix, mode, rerank, crate::np::client::deadline_for("search"))
+            .await
+            .map_err(|fault| IpcError::np_fault(&fault))
+    }
+
+    /// A search for the chat. It waits longer than the search box, because a model told "np was slow" can only give
+    /// up on the question; and a reranked search that runs out of time is asked once more without the reranker,
+    /// which is the stage most likely to be slow on a computer without a GPU.
+    pub async fn search_for_chat(&self, query: &str, limit: u8, mode: &str, rerank: bool) -> Result<SearchResults, IpcError> {
+        let mode = crate::np::Mode::from_label(mode).ok_or_else(|| IpcError::bad_mode(mode))?;
+        let wait = Some(Self::CHAT_SEARCH_DEADLINE);
+        match self.search_np(query, limit, false, mode, rerank, wait).await {
+            Err(fault) if rerank && crate::np::client::is_timeout(&fault) => {
+                let mut again =
+                    self.search_np(query, limit, false, mode, false, wait).await.map_err(|f| IpcError::np_fault(&f))?;
+                again.rerank = Some(RerankDto {
+                    ran: false,
+                    reason: Some("timeout".to_string()),
+                    notice: Some(format!("{}; searched again without reranking", fault.message)),
+                    candidates: 0,
+                });
+                Ok(again)
+            }
+            Err(fault) if crate::np::client::is_timeout(&fault) => {
+                let mut error = IpcError::np_fault(&fault);
+                error.message.push_str(". np may still be loading a model; try again in a moment");
+                Err(error)
+            }
+            other => other.map_err(|fault| IpcError::np_fault(&fault)),
+        }
+    }
+
+    /// The chat's patience with one search. The search box keeps np's own 60 s.
+    pub const CHAT_SEARCH_DEADLINE: std::time::Duration = std::time::Duration::from_secs(180);
+
+    /// Start the search connection and let np load what a search needs, while the person is still typing their
+    /// first question. The answer is not wanted; a failure here is the first real search's to report.
+    pub async fn warm_search(&self) {
+        let _ = self
+            .search_np("warm", 1, false, crate::np::Mode::Hybrid, false, Some(Self::CHAT_SEARCH_DEADLINE))
+            .await;
+    }
+
+    async fn search_np(
+        &self,
+        query: &str,
+        limit: u8,
+        prefix: bool,
+        mode: crate::np::Mode,
+        rerank: bool,
+        deadline: Option<std::time::Duration>,
+    ) -> Result<SearchResults, crate::np::NpFault> {
         let started = std::time::Instant::now();
         let mut declined: Option<String> = None;
-        let mut answer = self.pool.search(&self.vault, query, limit, prefix, mode, rerank).await;
+        let mut answer = self.pool.search_within(&self.vault, query, limit, prefix, mode, rerank, deadline).await;
         if let Err(fault) = &answer {
             if rerank && crate::np::rerank::is_rerank_refusal(fault.code, &fault.message) {
                 self.record_fault("search", started.elapsed(), fault.code, &fault.message);
                 declined = Some(fault.message.clone());
-                answer = self.pool.search(&self.vault, query, limit, prefix, mode, false).await;
+                answer = self.pool.search_within(&self.vault, query, limit, prefix, mode, false, deadline).await;
             }
         }
-        let answer = answer.map_err(|fault| {
+        let answer = answer.inspect_err(|fault| {
             self.record_fault("search", started.elapsed(), fault.code, &fault.message);
-            IpcError::np_fault(&fault)
         })?;
         // `offline` is its own outcome here: §4 wants a degraded answer visible, and a log that calls a
         // keyword-only search "applied" hides the one thing worth knowing about it.

@@ -645,7 +645,8 @@ export interface ChatTurn {
   toolsRefused: boolean
 }
 
-export type ChatEvent = { type: 'text' | 'step' | 'notice'; text: string }
+/** `working`: a tool started and has not finished; the next `step` closes it. */
+export type ChatEvent = { type: 'text' | 'step' | 'notice' | 'working'; text: string }
 
 export type TokenSlot = 'chat' | 'rerank'
 
@@ -660,5 +661,7 @@ export const chatAllow = (hosts: string[]) => completed(invoke<void>('chat_allow
 export const chatSend = (question: string, mode: SearchMode) => invoke<ChatTurn>('chat_send', { question, mode })
 export const chatStop = () => invoke<boolean>('chat_stop')
 export const chatReset = () => completed(invoke<void>('chat_reset'))
+/** The panel opened: np may load its models now rather than during the first question. Answers at once. */
+export const chatWarm = () => completed(invoke<void>('chat_warm'))
 export const onChatEvent = (handler: (event: ChatEvent) => void) =>
   listen<ChatEvent>('chat://event', (envelope) => handler(envelope.payload))

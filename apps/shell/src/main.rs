@@ -101,6 +101,7 @@ fn main() {
             ipc::chat_send,
             ipc::chat_stop,
             ipc::chat_reset,
+            ipc::chat_warm,
             ipc::flush_on_close
         ])
         .setup(|app| {

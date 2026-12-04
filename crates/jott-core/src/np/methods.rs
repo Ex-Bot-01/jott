@@ -65,13 +65,28 @@ pub async fn search(
     // `[search] rerank` cannot decide for the window. An older np ignores the key and answers without a stage.
     rerank: bool,
 ) -> Result<SearchAnswer, NpFault> {
+    search_within(client, workspace, query, limit, mode, prefix, rerank, super::client::deadline_for("search")).await
+}
+
+/// [`search`] with the patience named, for a caller that can afford to wait longer than the search box.
+#[allow(clippy::too_many_arguments)]
+pub async fn search_within(
+    client: &NpClient,
+    workspace: &Path,
+    query: &str,
+    limit: u8,
+    mode: Mode,
+    prefix: bool,
+    rerank: bool,
+    deadline: Option<std::time::Duration>,
+) -> Result<SearchAnswer, NpFault> {
     let mut params = workspace_params(workspace);
     params["query"] = json!(query);
     params["limit"] = json!(limit);
     params["mode"] = json!(mode.label());
     params["prefix"] = json!(prefix);
     params["rerank"] = json!(rerank);
-    let value = client.request("search", params).await?;
+    let value = client.request_within("search", params, deadline).await?;
     search_answer(&value)
 }
 

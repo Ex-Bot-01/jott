@@ -98,12 +98,36 @@ async fn a_child_that_never_answers_is_given_up_on() {
     assert!(fault.message.contains("search"), "and names which request gave up: {fault:?}");
     assert!(started.elapsed() < std::time::Duration::from_secs(5), "gave up rather than hung");
 
-    // The child is still there and still serving: what timed out was one request, not the connection. Killing it
-    // would be a worse answer — np may be heads-down on something else entirely.
+    assert!(jott_core::np::client::is_timeout(&fault), "a timeout is recognisable as one: {fault:?}");
+
+    // np answers one request at a time, so the next request would sit behind the one that never ends. It waits for
+    // it in the open, under its own deadline, and says why it could not start rather than timing out on its own.
     let later = client
-        .request_within("scan", serde_json::json!({"workspace": "/tmp/vault"}), Some(std::time::Duration::from_secs(10)))
+        .request_within("scan", serde_json::json!({"workspace": "/tmp/vault"}), Some(std::time::Duration::from_millis(300)))
+        .await
+        .expect_err("np never finished the search");
+    assert!(later.message.contains("still working on an earlier search"), "{later:?}");
+    assert!(client.abandoned_for().is_some(), "the pool can see how long the child has been stuck");
+}
+
+/// A search that is merely slow: Jott gives up on it, np finishes it anyway, and the next request waits for that
+/// answer and then goes through, instead of starting a clock while np is still busy.
+#[tokio::test]
+async fn a_late_answer_clears_the_way_for_the_next_request() {
+    let (_dir, client) = spawn(json!({"sleep_ms": {"search": 800},
+                                      "replies": {"search": {"hits": [], "mode": "keyword", "vectors": false,
+                                                             "offline": false, "reason": null},
+                                                  "scan": {"added": 0, "notes": 0}}})).await;
+    let fault = client
+        .request_within("search", json!({"workspace": "/tmp/vault", "query": "x"}), Some(std::time::Duration::from_millis(200)))
+        .await
+        .expect_err("slower than the deadline");
+    assert!(jott_core::np::client::is_timeout(&fault));
+    let later = client
+        .request_within("scan", json!({"workspace": "/tmp/vault"}), Some(std::time::Duration::from_secs(10)))
         .await;
-    assert!(later.is_ok(), "the next request on the same child still works: {later:?}");
+    assert!(later.is_ok(), "the next request goes through once np is free: {later:?}");
+    assert_eq!(client.abandoned_for(), None, "nothing is owed any more");
 }
 
 /// Which calls are allowed to take how long is a policy, and policy belongs where a test can read it. Scan and

@@ -75,6 +75,10 @@ pub struct NpPool {
 }
 
 impl NpPool {
+    /// How long the reader may sit on a search Jott stopped waiting for before it is replaced. Longer than any
+    /// deadline a search is given, so a slow answer that is still coming is never thrown away.
+    pub const WEDGED_AFTER: Duration = Duration::from_secs(300);
+
     /// Take the resolved np and the handshake the app already read. Nothing spawns here: a pool
     /// that opens children in its constructor would pay 10 MB (or 115) for a window that only
     /// wants to read a note.
@@ -147,8 +151,24 @@ impl NpPool {
         mode: Mode,
         rerank: bool,
     ) -> Result<SearchAnswer, NpFault> {
+        self.search_within(workspace, query, limit, prefix, mode, rerank, super::client::deadline_for("search")).await
+    }
+
+    /// [`Self::search`] with the patience named. The chat waits longer than the search box: a model that gets "np
+    /// was slow" has to give up on the question, while a person at the search box can simply type again.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn search_within(
+        &self,
+        workspace: &Path,
+        query: &str,
+        limit: u8,
+        prefix: bool,
+        mode: Mode,
+        rerank: bool,
+        deadline: Option<Duration>,
+    ) -> Result<SearchAnswer, NpFault> {
         let reader = self.reader().await?;
-        methods::search(&reader, workspace, query, limit, mode, prefix, rerank).await
+        methods::search_within(&reader, workspace, query, limit, mode, prefix, rerank, deadline).await
     }
 
     /// What models this np knows about and where their artifacts stand, on the reader: it answers in
@@ -221,6 +241,17 @@ impl NpPool {
         if guard.as_ref().map(|c| c.is_closed()).unwrap_or(false) {
             // Drop it here so the replacement below is the only child this connection has.
             *guard = None;
+        }
+        // A reader still owing an answer Jott gave up on long ago is wedged rather than slow, and every search
+        // would queue behind it. The writer is never replaced this way: its long calls have no deadline to miss.
+        let wedged = which == Connection::Reader
+            && guard.as_ref().and_then(|c| c.abandoned_for()).is_some_and(|age| age >= Self::WEDGED_AFTER);
+        if wedged {
+            if let Some(old) = guard.take() {
+                tokio::spawn(async move {
+                    let _ = old.shutdown_within(Duration::from_millis(500)).await;
+                });
+            }
         }
         if let Some(client) = guard.clone() {
             return Ok(client);

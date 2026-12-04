@@ -118,6 +118,23 @@ pub async fn run<N: Notes>(notes: &N, remote: &Remote, settings: &ChatSettings, 
     }
 }
 
+/// What the window shows while a call runs. Arguments that do not parse still get a line: the call is running either
+/// way, and its step will say what went wrong.
+pub fn working_line(name: &str, arguments: &str) -> String {
+    let args: Value = serde_json::from_str(arguments).unwrap_or(Value::Null);
+    let text = |key: &str| args.get(key).and_then(Value::as_str).unwrap_or("").to_string();
+    match name {
+        SEARCH => format!("searching \u{201c}{}\u{201d}", text("query")),
+        READ => format!("reading {}", text("path")),
+        LIST => {
+            let path = text("path");
+            if path.is_empty() { "listing the top folder".to_string() } else { format!("listing {path}") }
+        }
+        RERANK => "ranking notes".to_string(),
+        other => format!("running {other}"),
+    }
+}
+
 fn refused(name: &str, why: String) -> Ran {
     Ran { result: json!({ "error": why }).to_string(), summary: format!("{name} failed: {why}"), read: Vec::new() }
 }
@@ -132,7 +149,16 @@ async fn search<N: Notes>(notes: &N, settings: &ChatSettings, args: SearchArgs) 
             if rerank {
                 result["reranked"] = json!(found.reranked);
             }
-            let ranked = if found.reranked { " · reranked" } else { "" };
+            if let Some(note) = &found.note {
+                result["note"] = json!(note);
+            }
+            let ranked = if found.reranked {
+                " · reranked"
+            } else if rerank && found.note.is_some() {
+                " · without reranking"
+            } else {
+                ""
+            };
             Ran {
                 result: result.to_string(),
                 summary: format!("searched \u{201c}{}\u{201d} · {} {}{ranked}", args.query, found.hits.len(), plural(found.hits.len())),

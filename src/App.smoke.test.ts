@@ -224,6 +224,7 @@ const chatStub = vi.hoisted(() => {
     tests: [] as Record<string, unknown>[],
     stops: 0,
     resets: 0,
+    warms: 0,
   }
 })
 /** What core says about versions. `null` answers like a core without the command (rejects), so every older test runs
@@ -659,6 +660,9 @@ vi.mock('@tauri-apps/api/core', () => ({
       case 'chat_reset':
         chatStub.resets += 1
         return Promise.resolve()
+      case 'chat_warm':
+        chatStub.warms += 1
+        return Promise.resolve()
       default:
         return Promise.reject(new Error(`the window asked for a command nobody stubbed: ${cmd}`))
     }
@@ -952,6 +956,7 @@ describe('the window mounts', () => {
     chatStub.tests.length = 0
     chatStub.stops = 0
     chatStub.resets = 0
+    chatStub.warms = 0
     // The window asks the desktop for its colour scheme; jsdom has no `matchMedia`, so an unstubbed call is an
     // unhandled error after the test finished — which Vitest counts as a failed run over passing tests.
     media.reset()
@@ -4185,6 +4190,8 @@ describe('the window mounts', () => {
     it('opens with Ctrl+L or the top-bar button, closes the same way, and remembers', async () => {
       await openVaultWithChat()
       expect(q('toggle-chat')?.getAttribute('aria-pressed')).toBe('true')
+      // Opening the panel lets np load its models while the question is typed, not while it is answered.
+      await vi.waitFor(() => expect(chatStub.warms).toBe(1))
       expect(localStorage.getItem('jott.chatOpen')).toBe('1')
       ctrlL()
       expect(q('chat-panel')).toBeNull()

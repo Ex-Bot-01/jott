@@ -742,3 +742,12 @@ pub fn chat_stop(app: State<'_, App>) -> bool {
 pub fn chat_reset(app: State<'_, App>) {
     app.chat.reset()
 }
+
+/// The chat panel opened: let np start its search connection and load what a search needs while the person types.
+/// Answers at once; the warm-up runs on and its outcome is not reported.
+#[tauri::command]
+pub fn chat_warm(app: State<'_, App>) {
+    if let Ok(session) = app.current() {
+        tauri::async_runtime::spawn(async move { session.warm_search().await });
+    }
+}
