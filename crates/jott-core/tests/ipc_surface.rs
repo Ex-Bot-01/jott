@@ -2109,7 +2109,8 @@ async fn an_accepted_yes_writes_our_key_once_and_reports_nps() {
     assert_eq!(receipt.changed, vec!["embeddings.provider".to_string(), "embeddings.model".to_string()]);
     assert_eq!(receipt.auto_fetch, AutoFetch::Written);
     let after = std::fs::read_to_string(&config).unwrap();
-    assert!(after.contains("auto_fetch = true"), "{after}");
+    // A yes still keeps np from fetching on its own: the model comes from Settings → Models' Download button.
+    assert!(after.contains("auto_fetch = false"), "{after}");
     assert!(!after.contains("[embeddings]"), "Jott wrote into `[embeddings]`: {after}");
     session.close().await;
 }

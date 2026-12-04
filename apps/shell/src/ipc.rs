@@ -16,7 +16,8 @@ use jott_core::history::HistoryStatus;
 use jott_core::ingest::consent::np_config_path;
 use jott_core::ingest::queue::ConsentOffer;
 use jott_core::ipc::{
-    self, ConsentAnswerDto, ConsentHelp, Diagnostics, EmbeddingsStatus, IpcError, NpMissingPayload, RerankerStatus,
+    self, ConsentAnswerDto, ConsentHelp, Diagnostics, EmbeddingModelStatus, EmbeddingsStatus, IpcError, NpMissingPayload,
+    RerankerStatus,
     ItemsDto, ItemsQuery, NoteContent, RegistryInfo, RenameOutcome, SearchResults, TodayOutcome, VaultListing,
     VaultSession, WriteResult,
 };
@@ -566,6 +567,25 @@ pub async fn reranker_status(app: State<'_, App>) -> Result<RerankerStatus, IpcE
 #[tauri::command]
 pub async fn prepare_reranker(app: State<'_, App>) -> Result<RerankerStatus, IpcError> {
     Ok(app.current()?.prepare_reranker().await)
+}
+
+/// Settings → Models' embedding row.
+#[tauri::command]
+pub async fn embedding_model(app: State<'_, App>) -> Result<EmbeddingModelStatus, IpcError> {
+    Ok(app.current()?.embedding_model().await)
+}
+
+/// Settings → Models' Download button for the embedding model. Answers at once; the download runs on.
+#[tauri::command]
+pub async fn download_embedding_model(app: State<'_, App>) -> Result<EmbeddingModelStatus, IpcError> {
+    Ok(app.current()?.download_embedding_model().await)
+}
+
+/// Settings → Models' Cancel button. `which` is `embedding` or `reranker`.
+#[tauri::command]
+pub fn cancel_model_download(which: String, app: State<'_, App>) -> Result<(), IpcError> {
+    app.current()?.cancel_model_download(&which);
+    Ok(())
 }
 
 /// Hand np a ranking model the person downloaded themselves; np checks it against the pinned digest.

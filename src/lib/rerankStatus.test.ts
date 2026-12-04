@@ -59,8 +59,14 @@ describe('what Settings says about the ranking model', () => {
 
   it('does not push a download on someone who switched reranking off', () => {
     const said = rerankerSummary(status(), false, false)
-    expect(said.manual).toBe(false)
-    expect(said.line).toContain('switched on')
+    expect(said).toMatchObject({ manual: false, retry: false })
+    expect(said.line).toContain('if you want reranking')
+  })
+
+  it('never promises that switching reranking on downloads anything', () => {
+    const said = rerankerSummary(status(), true, false)
+    expect(said.line).toContain('Download it in Models')
+    expect(said.line).not.toContain('fetched when')
   })
 
   it('says an install is being checked while it runs', () => {

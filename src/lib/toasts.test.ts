@@ -3,7 +3,7 @@ import { INFO_MS, lifetime, staysUntilAnswered } from './toasts'
 
 describe('toasts', () => {
   it('keeps questions and downloads until they are done', () => {
-    for (const kind of ['download', 'rerank-download', 'consent', 'history-hint', 'problem'] as const) {
+    for (const kind of ['download', 'rerank-download', 'consent', 'models-intro', 'history-hint', 'problem'] as const) {
       expect(staysUntilAnswered(kind)).toBe(true)
       expect(lifetime(kind)).toBeNull()
     }

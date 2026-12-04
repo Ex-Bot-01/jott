@@ -60,9 +60,10 @@ export function rerankerSummary(
     }
   }
   if (status.present === false) {
+    // Nothing is fetched by switching reranking on: the download is a button in Models, pressed by the person.
     return rerankOn
-      ? { line: `The ranking model is not downloaded yet (${mb(status.manual.bytes)}).`, manual: true, retry: true }
-      : { line: `Not downloaded (${mb(status.manual.bytes)}) — it is fetched when reranking is switched on.`, manual: false, retry: false }
+      ? { line: `The ranking model is not downloaded (${mb(status.manual.bytes)}), so results keep their order. Download it in Models.`, manual: false, retry: true }
+      : { line: `Not downloaded (${mb(status.manual.bytes)}). Download it in Models if you want reranking.`, manual: false, retry: false }
   }
   return { line: 'Jott could not ask note-processor about the ranking model this time.', manual: false, retry: true }
 }

@@ -117,7 +117,7 @@ export function commandList(facts: CommandFacts): Command[] {
   if (facts.vaultOpen) list.push({ id: 'chat', label: 'Ask your notes', keys: 'Ctrl L' })
   list.push({ id: 'toggle-sidebar', label: 'Show or hide the sidebar', keys: 'Ctrl \\' })
   if (facts.vaultOpen) list.push({ id: 'index-now', label: 'Index now' })
-  if (facts.canAllowEmbeddings) list.push({ id: 'allow-embeddings', label: 'Allow the embeddings download' })
+  if (facts.canAllowEmbeddings) list.push({ id: 'allow-embeddings', label: 'Download the embedding model…' })
   list.push({ id: 'open-folder', label: 'Open folder…' })
   for (const recent of facts.recents) list.push({ id: `recent:${recent.path}`, label: `Open recent: ${recent.name}` })
   list.push({ id: 'settings', label: 'Settings', keys: 'Ctrl ,' })

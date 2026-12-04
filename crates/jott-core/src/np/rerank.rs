@@ -74,6 +74,17 @@ pub async fn fetch(np: &Path, workspace: &Path, discard_marker: bool) -> Result<
     run(cmd, np).await
 }
 
+/// `np models fetch <workspace> --id <embedding model>`: the embedding model, fetched because the person pressed
+/// Download, never as a side effect of embedding. Killed if the future is dropped, like the reranker's fetch.
+pub async fn fetch_embedding(np: &Path, workspace: &Path, id: &str, discard_marker: bool) -> Result<(), String> {
+    let mut cmd = np_command(np);
+    cmd.args(["models", "fetch"]).arg(workspace).args(["--id", id, "--json"]);
+    if discard_marker {
+        cmd.arg("--discard-marker");
+    }
+    run(cmd, np).await
+}
+
 /// `np models install <workspace> --id bge-reranker-v2-m3 --path <file> --sha256 <pin>`: np copies the file and
 /// refuses it unless it hashes to the pin.
 pub async fn install(np: &Path, workspace: &Path, file: &Path) -> Result<(), String> {

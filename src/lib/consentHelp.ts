@@ -137,7 +137,7 @@ function plainOffer(autoFetch: boolean | null): string {
     // window has no business making (§4) — the honest short version is that the decision lives elsewhere.
     return 'You allowed downloads, but note-processor has no embedding engine chosen to fetch with yet. That choice is in its own settings, and Jott will not guess it.'
   }
-  return 'Meaning search is off: nothing has been allowed to download yet. Allow the download and this folder can be searched by meaning as well as by words.'
+  return 'Meaning search is off: the embedding model is not downloaded yet. Download it in Settings → Models and this folder can be searched by meaning as well as by words.'
 }
 
 /** The one place the wording is decided.

@@ -374,7 +374,8 @@ async fn saying_yes_opens_the_door_first_and_writes_only_our_own_key_second() {
     // Jott's own key, and nothing else: np's two keys came from np over the pipe, so the file must show no hand of ours
     // in `[embeddings]` — which is what §4 of the design is about.
     let after = std::fs::read_to_string(&config).unwrap();
-    assert!(after.contains("auto_fetch = true"), "{after}");
+    // A yes still keeps np from fetching on its own: the model comes from Settings → Models' Download button.
+    assert!(after.contains("auto_fetch = false"), "{after}");
     assert!(!after.contains("[embeddings]"), "Jott wrote into `[embeddings]`: {after}");
     assert!(matches!(receipt.auto_fetch, AutoFetch::Written), "{:?}", receipt.auto_fetch);
 

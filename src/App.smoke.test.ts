@@ -43,6 +43,22 @@ const todayStub = vi.hoisted(() => ({ items: [] as Record<string, unknown>[], ti
 /** Two hits for `kaffee`, which the ranking model (np 0.7.0) swaps when the window asks it to — the one query in this
     stub with enough results for the second step to run. */
 const rerankStub = vi.hoisted(() => ({ on: false }))
+/** Settings → Models' embedding row. A download lands at once here, so a test can follow the press through to np being
+    asked to switch embeddings on. */
+const embeddingStub = vi.hoisted(() => ({
+  fresh: () => ({
+    modelId: 'embeddinggemma-2',
+    present: false as boolean | null,
+    bytesTotal: 309_855_456,
+    downloading: null,
+    busy: null as string | null,
+    error: null as string | null,
+    enabled: false,
+    external: false,
+  }),
+  status: null as null | Record<string, unknown>,
+  downloads: 0,
+}))
 /** The backend version every stub reports. One place, because the About assertions below check that this exact
     string travels from `app_info` through the panel to the screen — a second copy of it would pass either way. */
 // The build this release ships with (§12). An older number here once hid a test that only passed against a backend
@@ -586,6 +602,16 @@ vi.mock('@tauri-apps/api/core', () => ({
           return Promise.reject({ kind: 'noVault', message: 'no vault is open' })
         }
         return Promise.resolve(listingFor(scenario.current, session.current))
+      case 'embedding_model':
+        if (session.current === null) return Promise.reject({ kind: 'noVault', message: 'no vault is open' })
+        embeddingStub.status ??= embeddingStub.fresh()
+        return Promise.resolve({ ...embeddingStub.status })
+      case 'download_embedding_model':
+        embeddingStub.downloads += 1
+        embeddingStub.status = { ...(embeddingStub.status ?? embeddingStub.fresh()), present: true, busy: null }
+        return Promise.resolve({ ...embeddingStub.status })
+      case 'cancel_model_download':
+        return Promise.resolve()
       case 'prepare_reranker':
       case 'reranker_status':
         if (session.current === null) return Promise.reject({ kind: 'noVault', message: 'no vault is open' })
@@ -906,6 +932,8 @@ describe('the window mounts', () => {
     todayStub.refuse = false
     searchCalls.length = 0
     rerankStub.on = false
+    embeddingStub.status = null
+    embeddingStub.downloads = 0
     widening.on = false
     // Every switch gets reset here — including the model-status ones, which three tests set and would otherwise hand to
     // whatever is declared after them.
@@ -941,6 +969,8 @@ describe('the window mounts', () => {
     // Both remembered search choices are read at mount, so a leftover from the previous test would decide what this
     // one's first window asks for — and it would look like the feature working.
     localStorage.clear()
+    // The first-start card belongs to the tests about it; everywhere else it would only be in the way.
+    localStorage.setItem('jott.modelsIntroSeen', '1')
     handlers.clear()
     historyStub.status = null
     historyStub.restored.length = 0
@@ -1092,6 +1122,26 @@ describe('the window mounts', () => {
     expect(commands).not.toContain('embeddings_offer')
   })
 
+  /** Press Download on Settings → Models' embedding row, opening the panel first when it is not up. */
+  async function downloadEmbeddingModel() {
+    if (!document.querySelector('[data-testid="settings"]')) {
+      ;(document.querySelector('button[aria-label="Settings"]') as HTMLButtonElement).click()
+    }
+    const button = await vi.waitFor(() => {
+      const el = document.querySelector('[data-testid="model-embedding-download"]') as HTMLButtonElement | null
+      expect(el, 'the Models section offers the download').not.toBeNull()
+      return el!
+    }, { timeout: 2000 })
+    button.click()
+    await vi.waitFor(() => expect(commands).toContain('download_embedding_model'), { timeout: 2000 })
+  }
+
+  /** Close Settings, so what is asserted next is the window behind it rather than the panel's own lines. */
+  function closeSettings() {
+    ;(document.querySelector('[data-testid="close-settings"]') as HTMLButtonElement | null)?.click()
+    mounted?.flush()
+  }
+
   it('offers to set embeddings up when notes are indexed but have no vectors', async () => {
     // The state a tester reached in 0.0.7 and read as broken: everything indexed, nothing embedded, search
     // keyword-only, and no way in the window to change any of it. "Stay keyword-only" answers the moment, not
@@ -1107,10 +1157,14 @@ describe('the window mounts', () => {
 
     button!.dispatchEvent(new MouseEvent('click', { bubbles: true }))
 
+    // The offer leads to the Models section; nothing downloads until its button is pressed there.
+    await vi.waitFor(() => expect(document.querySelector('[data-testid="settings-models"]')).not.toBeNull(), { timeout: 2000 })
+    expect(commands).not.toContain('set_consent')
+    await downloadEmbeddingModel()
     await vi.waitFor(() => expect(commands).toContain('set_consent'))
     expect(commands).toContain('embeddings_offer')
     // Granting is not a note in a diary: the vault goes through the pass straight away.
-    expect(commands).toContain('ingest_all')
+    await vi.waitFor(() => expect(commands).toContain('ingest_all'), { timeout: 2000 })
     expect(errors).toEqual([])
   })
 
@@ -1719,8 +1773,9 @@ describe('the window mounts', () => {
 
     commands.length = 0
     allow!.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    await downloadEmbeddingModel()
     await vi.waitFor(() => expect(commands).toContain('set_consent'), { timeout: 2000 })
-    await vi.waitFor(() => expect(commands, 'allowing means start fetching, not wait for the next save').toContain('ingest_all'), {
+    await vi.waitFor(() => expect(commands, 'a finished download starts the pass, not the next save').toContain('ingest_all'), {
       timeout: 2000,
     })
 
@@ -2016,23 +2071,16 @@ describe('the window mounts', () => {
   })
 
 
-  it('starts fetching the moment Allow is pressed in Settings', async () => {
-    // The hole v0.0.23 opened: np recorded the settings, and then — with the receipt card gone — the window said
-    // nothing at all, because nothing had begun downloading. Accepting *is* the order to fetch, and the only
-    // feedback left is the strip, so a click that starts nothing looks exactly like a click that did nothing.
+  it('downloads the embedding model from its button, and switches embeddings on when it lands', async () => {
+    // Pressing Download is the consent: once the bytes are here np is asked to switch embeddings on, and the pass runs
+    // at once, because a click whose result waits for the next save looks exactly like a click that did nothing.
     incompleteSettings.current = true
     scenario.current = 'vault'
     await start()
 
-    ;(document.querySelector('button[aria-label="Settings"]') as HTMLButtonElement).click()
-    const allow = await vi.waitFor(() => {
-      const el = document.querySelector('[data-testid="embeddings-allow"]') as HTMLButtonElement | null
-      expect(el, 'the panel offers the answer').not.toBeNull()
-      return el!
-    }, { timeout: 2000 })
-
     commands.length = 0
-    allow.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    await downloadEmbeddingModel()
+    expect(embeddingStub.downloads).toBe(1)
 
     await vi.waitFor(() => expect(commands).toContain('set_consent'), { timeout: 2000 })
     await vi.waitFor(() => expect(commands, 'a yes means go, not "yes, whenever a save happens next"').toContain('ingest_all'), {
@@ -2073,10 +2121,12 @@ describe('the window mounts', () => {
     await vi.waitFor(() => expect(document.body.textContent ?? '').toContain('indexed but not embedded'))
     const button = [...document.querySelectorAll('button')].find((b) => b.textContent === 'Set up embeddings')
     button!.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    await downloadEmbeddingModel()
 
     // The press really happened — core answered it — and then the window goes quiet about it.
     await vi.waitFor(() => expect(commands).toContain('set_consent'), { timeout: 2000 })
     await new Promise((resolve) => setTimeout(resolve, 150))
+    closeSettings()
 
     expect(document.querySelector('[data-testid="consent-card"]')).toBeNull()
     const labels = [...document.querySelectorAll('button')].map((b) => b.textContent?.trim())
@@ -2114,10 +2164,14 @@ describe('the window mounts', () => {
     await vi.waitFor(() => expect(document.body.textContent ?? '').toContain('indexed but not embedded'))
     const button = [...document.querySelectorAll('button')].find((b) => b.textContent === 'Set up embeddings')
     button!.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    await downloadEmbeddingModel()
 
+    await vi.waitFor(() => expect(commands).toContain('set_consent'), { timeout: 2000 })
+    closeSettings()
     const card = await vi.waitFor(() => {
       const el = document.querySelector('[data-testid="consent-card"]')
       expect(el, 'a refusal is the one thing the card must never soften').not.toBeNull()
+      expect(el!.textContent).toContain('no pinned model "no-such"')
       return el as HTMLElement
     }, { timeout: 2000 })
 
@@ -2224,10 +2278,12 @@ describe('the window mounts', () => {
     const button = [...document.querySelectorAll('button')].find((b) => b.textContent === 'Set up embeddings')
     expect(button, 'the offer line has no way to take it up').not.toBeNull()
     button!.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    await downloadEmbeddingModel()
 
     // The yes went through, so nothing is said about it yet.
     await vi.waitFor(() => expect(commands).toContain('set_consent'), { timeout: 2000 })
     await new Promise((resolve) => setTimeout(resolve, 150))
+    closeSettings()
     expect(document.querySelector('[data-testid="consent-card"]')).toBeNull()
 
     // np refuses the next pass, for its own reason.
@@ -2907,7 +2963,7 @@ describe('the window mounts', () => {
       const { errors } = await start()
 
       await openPanel()
-      ;(document.querySelector('[data-testid="embeddings-allow"]') as HTMLButtonElement).click()
+      await downloadEmbeddingModel()
 
       await vi.waitFor(() => expect(commands).toContain('set_consent'), { timeout: 2000 })
       const panel = await vi.waitFor(() => {
@@ -4031,13 +4087,13 @@ describe('the window mounts', () => {
   })
 
   it('shows retrieval’s answer at once, then lets the ranking model reorder it', async () => {
-    // Reranking is on by default and is a *second* step: np loads its ranking model per request (~2–3 s measured on
-    // 0.7.0), so the list must not wait for it. And opening the folder is when the model gets fetched, not the first
-    // search — np's search never fetches it.
+    // Reranking is on by default and is a *second* step: np loads its ranking model per request, so the list must not
+    // wait for it. Opening the folder asks where the model stands and downloads nothing: that is Settings → Models'.
     scenario.current = 'vault'
     rerankStub.on = true
     const { errors } = await start()
-    await vi.waitFor(() => expect(commands).toContain('prepare_reranker'), { timeout: 2000 })
+    await vi.waitFor(() => expect(commands).toContain('reranker_status'), { timeout: 2000 })
+    expect(commands, 'opening a folder never starts a download').not.toContain('prepare_reranker')
 
     const box = searchBox()
     box.value = 'kaffee'
@@ -4153,6 +4209,39 @@ describe('the window mounts', () => {
     unmount(first.app)
     await start()
     expect(corner()).toBe('Words only')
+  })
+
+  describe('the first-start card about models', () => {
+    it('says the embedding model is highly recommended and the ranking model optional, once', async () => {
+      localStorage.removeItem('jott.modelsIntroSeen')
+      scenario.current = 'vault'
+      const { errors } = await start()
+      const card = await vi.waitFor(() => {
+        const el = document.querySelector('[data-testid="models-intro"]')
+        expect(el).not.toBeNull()
+        return el as HTMLElement
+      }, { timeout: 2000 })
+      expect(card.textContent).toContain('highly recommended')
+      expect(card.textContent).toContain('optional')
+      expect(commands, 'the card downloads nothing by itself').not.toContain('download_embedding_model')
+
+      ;(card.querySelector('[data-testid="models-intro-open"]') as HTMLButtonElement).click()
+      await vi.waitFor(() => expect(document.querySelector('[data-testid="settings-models"]')).not.toBeNull(), { timeout: 2000 })
+      expect(document.querySelector('[data-testid="models-intro"]')).toBeNull()
+      expect(localStorage.getItem('jott.modelsIntroSeen')).toBe('1')
+      expect(document.querySelector('[data-testid="model-reranker"]'), 'the ranking model has its own row').not.toBeNull()
+      expect(errors).toEqual([])
+    })
+
+    it('is not shown to somebody whose embeddings are already on', async () => {
+      localStorage.removeItem('jott.modelsIntroSeen')
+      embeddingStub.status = { ...embeddingStub.fresh(), present: true, enabled: true }
+      scenario.current = 'vault'
+      await start()
+      await vi.waitFor(() => expect(commands).toContain('embedding_model'), { timeout: 2000 })
+      await new Promise((resolve) => setTimeout(resolve, 50))
+      expect(document.querySelector('[data-testid="models-intro"]')).toBeNull()
+    })
   })
 
   describe('the chat', () => {

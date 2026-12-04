@@ -37,7 +37,7 @@
   import ChatPanel from './lib/ChatPanel.svelte'
   import { CHAT_DEFAULT, CHAT_WIDTH_KEY, clampChatWidth } from './lib/chat'
   import { searchIsCurrent } from './lib/searchState'
-  import { consentSentence, modelReadySentence, statusFor, type Status } from './lib/statusLine'
+  import { modelReadySentence, statusFor, type Status } from './lib/statusLine'
   import { cardSentences } from './lib/consentHelp'
   import { createBlocked } from './lib/createHere'
   import { formatsSentence, opensAsText, planNoteName, suggestNoteName } from './lib/noteName'
@@ -45,6 +45,7 @@
   import { rerankDownload } from './lib/rerankStatus'
   import type { ConsentOutcome } from './lib/ipc'
   import type { ModelFacts } from './lib/modelStatus'
+  import { downloading as modelsMoving, MODELS_INTRO_KEY, needsSwitchingOn, showModelsIntro } from './lib/models'
   import { downloadSentence, initialWatch, readMarker, type WatchState } from './lib/downloadWatch'
   import { openUrl } from '@tauri-apps/plugin-opener'
   import { getCurrentWindow } from '@tauri-apps/api/window'
@@ -325,6 +326,12 @@
   /** The ranking model's standing for the open folder: supported, on disk, downloading, failed — and how to get it by
    *  hand. `null` until asked. */
   let reranker = $state<ipc.RerankerStatus | null>(null)
+  /** The embedding model as Settings → Models shows it. Read when the folder opens and while a download runs. */
+  let embedding = $state<ipc.EmbeddingModelStatus | null>(null)
+  /** The finished download already asked np to switch embeddings on; asked once per folder, not once per poll. */
+  let switchingOnFor: string | null = null
+  let modelsIntroSeen = $state(typeof localStorage !== 'undefined' && localStorage.getItem(MODELS_INTRO_KEY) === '1')
+  const modelsIntroShown = $derived(listing !== null && showModelsIntro(modelsIntroSeen, embedding))
   const rerankDownloadShown = $derived(rerankDownload(reranker))
   let rerankerAskedFor: string | null = null
   let rerankerInstalling = $state(false)
@@ -491,6 +498,8 @@
       modelAskedFor = null
       // The ranking model lives per folder too: np keeps one copy per workspace.
       reranker = null
+      embedding = null
+      switchingOnFor = null
       rerankerAskedFor = null
       reranking = false
     }
@@ -502,6 +511,7 @@
     void askOffer()
     void askModel()
     void askReranker()
+    void askEmbedding()
   }
 
   async function openRecent(folder: string) {
@@ -621,15 +631,78 @@
     embeddingsOffer = await call(ipc.embeddingsOffer)
   }
 
-  /** Once per opened folder: with reranking on, make sure the ranking model is there — np downloads it now rather
-      than at the first search, because a search never fetches it (np's own rule) and the first reranked list should
-      not have to wait for 636 MB. With reranking off, nothing is asked: the model is not needed. */
+  /** Once per opened folder, with reranking on: where the ranking model stands. Only asked — a download starts from its
+      button in Settings → Models and nowhere else. With reranking off, nothing is asked: the model is not needed. */
   async function askReranker() {
     const vault = listing?.vault ?? null
     if (!vault || !rerankOn || rerankerAskedFor === vault) return
     rerankerAskedFor = vault
-    await readReranker(vault, ipc.prepareReranker)
+    await readReranker(vault)
   }
+
+  /** Once per opened folder, and only while the first-start card could still be due: whether the embedding model is
+      here. Somebody who has dismissed the card does not pay for the question until they open Settings. */
+  async function askEmbedding() {
+    const vault = listing?.vault ?? null
+    if (!vault || modelsIntroSeen) return
+    await readEmbedding(vault)
+  }
+
+  async function readEmbedding(vault: string, ask: () => Promise<ipc.EmbeddingModelStatus> = ipc.embeddingModel) {
+    let answer: ipc.EmbeddingModelStatus | null = null
+    try {
+      answer = await ask()
+    } catch {
+      return
+    }
+    if (listing?.vault !== vault) return
+    embedding = answer
+    // Pressing Download was the consent: once the bytes are here, embeddings are switched on, once.
+    if (needsSwitchingOn(answer) && switchingOnFor !== vault) {
+      switchingOnFor = vault
+      await answerConsent(true)
+      await readEmbedding(vault)
+    }
+  }
+
+  /** Settings → Models' Download and Try again. */
+  async function downloadModel(which: 'embedding' | 'reranker') {
+    const vault = listing?.vault ?? null
+    if (!vault) return
+    dismissModelsIntro()
+    if (which === 'embedding') await readEmbedding(vault, ipc.downloadEmbeddingModel)
+    else {
+      rerankerAskedFor = vault
+      await readReranker(vault, ipc.prepareReranker)
+    }
+  }
+
+  async function cancelModel(which: 'embedding' | 'reranker') {
+    const vault = listing?.vault ?? null
+    if (!vault) return
+    await call(() => ipc.cancelModelDownload(which))
+    if (which === 'embedding') await readEmbedding(vault)
+    else await readReranker(vault)
+  }
+
+  function dismissModelsIntro() {
+    modelsIntroSeen = true
+    try {
+      localStorage.setItem(MODELS_INTRO_KEY, '1')
+    } catch {
+      // Storage refused: the card goes for this session, and may ask once more next time.
+    }
+  }
+
+  // While an embedding download runs, ask again every 1.5 s, the same rhythm as the ranking model's.
+  $effect(() => {
+    if (!modelsMoving(embedding, null)) return
+    const timer = setInterval(() => {
+      const vault = listing?.vault ?? null
+      if (vault) void readEmbedding(vault)
+    }, 1500)
+    return () => clearInterval(timer)
+  })
 
   /** The ranking model's status, without the `problem` banner: a status line that fails is not the window failing. */
   async function readReranker(vault: string, ask: () => Promise<ipc.RerankerStatus> = ipc.rerankerStatus) {
@@ -669,7 +742,7 @@
 
   /** The card's sentences. Empty means np is ready to embed, and the card stays out of the way — emptiness is
       decided in `consentHelp.ts`, where it is tested, rather than in markup. */
-  /** Whether the card may offer *Allow the download*. Two gaps say no: a file np cannot parse (nothing can be written
+  /** Whether the card may point at Settings → Models. Two gaps say no: a file np cannot parse (nothing can be written
       until somebody edits it by hand) and an engine Jott does not recognise — pressing Allow there would overwrite a
       choice this window has no business touching. */
   const cardCanAllow = $derived(
@@ -972,7 +1045,7 @@
         void indexNow()
         return
       case 'allow-embeddings':
-        void setEmbeddings(true)
+        void openSettings('models')
         return
     }
   }
@@ -1189,22 +1262,16 @@
     if (searchQuery.trim()) void runSearch()
   }
 
-  /** The panel's reranking switch. Turning it on is also when the model gets fetched if this folder lacks it. */
+  /** The panel's reranking switch. It only asks where the model stands; the download is Settings → Models' button. */
   function chooseRerank(on: boolean) {
     rerankOn = on
     saveRerank(typeof localStorage === 'undefined' ? null : localStorage, on)
     const vault = listing?.vault ?? null
     if (on && vault) {
       rerankerAskedFor = vault
-      void readReranker(vault, ipc.prepareReranker)
+      void readReranker(vault)
     }
     if (searchQuery.trim()) void runSearch()
-  }
-
-  /** *Try again*: the same door as opening the folder — np fetches if the model is still missing. */
-  function retryReranker() {
-    const vault = listing?.vault ?? null
-    if (vault) void readReranker(vault, ipc.prepareReranker)
   }
 
   /** The by-hand path: pick the file somebody downloaded, and np checks it against its pin before accepting it. */
@@ -1245,7 +1312,10 @@
     // place somebody comes to find out what is switched on, and the file may have been edited since we last looked.
     void readConsentHelp()
     const vault = listing?.vault ?? null
-    if (vault) void readReranker(vault)
+    if (vault) {
+      void readReranker(vault)
+      void readEmbedding(vault)
+    }
   }
 
   function errorText(error: unknown): string {
@@ -1579,16 +1649,9 @@
       back should not be editing a TOML file — so the offer sits under the tree until it is taken up, and
       pressing it says exactly what it will do before it does it. */
   async function setUpEmbeddings() {
-    const offer = embeddingsOffer
-    if (!offer) return
-    const sentence = consentSentence(offer)
-    if (!(await ipc.askConfirm(sentence, 'Set up semantic search'))) return
-    // The same answer as the offer's own Allow button — one code path, so both leave np's receipt on the card and
-    // neither can forget to re-read the settings beside it.
-    // `answerConsent` runs the pass itself now (see the comment there), so this door does not start a second one.
-    await answerConsent(true)
-    notice = 'Downloading the model and embedding your notes. The line at the bottom keeps count.'
-    await refresh()
+    // The model is downloaded from its button in Settings → Models, which is also where its size and progress are.
+    offerDismissed = true
+    await openSettings('models')
   }
 
   onMount(async () => {
@@ -1892,15 +1955,15 @@
         </div>
         <span class="buttons">
           {#if cardCanAllow}
-            <button type="button" class="primary" data-testid="consent-allow" disabled={consentBusy} onclick={() => void setEmbeddings(true)}>
-              Allow the download
+            <button type="button" class="primary" data-testid="consent-allow" onclick={() => void openSettings('models')}>
+              Open Settings → Models
             </button>
           {:else if consentHelp?.gap === 'configUnreadable'}
             <button type="button" data-testid="consent-retry" onclick={() => void retryEmbeddings()}>Try again</button>
           {/if}
         </span>
       </Toast>
-    {:else if listing && awaitingEmbed > 0 && !consent && embeddingsOffer && !offerDismissed}
+    {:else if listing && awaitingEmbed > 0 && !consent && embeddingsOffer && !offerDismissed && !modelsIntroShown && !embedding?.enabled}
       <Toast kind="consent" testid="embeddings-offer" ondismiss={() => (offerDismissed = true)}>
         <p>
           {awaitingEmbed === 1 ? '1 note is' : `${awaitingEmbed} notes are`} indexed but not embedded, so search finds their
@@ -1913,8 +1976,25 @@
       <Toast kind="consent" testid="consent-question">
         <p>{status.text}</p>
         <span class="buttons">
-          <button type="button" class="primary" onclick={() => void answerConsent(true)}>Allow the download</button>
+          <button type="button" class="primary" data-testid="consent-to-models" onclick={() => void openSettings('models')}>
+            Open Settings → Models
+          </button>
           <button type="button" onclick={() => void answerConsent(false)}>Stay keyword-only</button>
+        </span>
+      </Toast>
+    {/if}
+    {#if modelsIntroShown}
+      <Toast kind="models-intro" testid="models-intro">
+        <p>
+          <b>Search works better with models.</b> The embedding model lets search find notes by what they mean, not only by
+          their words, and is highly recommended. The ranking model puts the best matches first and is optional. Both run on
+          this computer, and nothing downloads until you choose.
+        </p>
+        <span class="buttons">
+          <button type="button" class="primary" data-testid="models-intro-open" onclick={() => { dismissModelsIntro(); void openSettings('models') }}>
+            Open Settings → Models
+          </button>
+          <button type="button" data-testid="models-intro-dismiss" onclick={dismissModelsIntro}>Not now</button>
         </span>
       </Toast>
     {/if}
@@ -1988,6 +2068,9 @@
       rerank={rerankOn}
       {reranker}
       {rerankerInstalling}
+      {embedding}
+      ondownload={(which) => void downloadModel(which)}
+      oncancel={(which) => void cancelModel(which)}
       vectors={results?.vectors ?? null}
       cardFacts={cardFacts}
       embeddingsLoading={embeddingsLoading}
@@ -1995,7 +2078,6 @@
       onmode={chooseMode}
       onprefix={choosePrefix}
       onrerank={chooseRerank}
-      onrerankretry={retryReranker}
       onrerankinstall={() => void installRerankerFile()}
       ontopn={(n) => void chooseTopN(n)}
       onconsent={(granted) => void setEmbeddings(granted)}
