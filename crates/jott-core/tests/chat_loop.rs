@@ -3,7 +3,7 @@
 
 mod llm_fake;
 
-use jott_core::chat::{self, tools, ChatEvent, ChatSettings, Found, Hit, Notes, Remote};
+use jott_core::chat::{self, local::LocalTime, tools, ChatEvent, ChatSettings, Found, Hit, Notes, Remote, TaskFilter};
 use jott_core::llm::{Endpoint, LlmClient, LlmError, Role};
 use llm_fake::{fake, json_answer, sse_answer};
 use serde_json::{json, Value};
@@ -112,7 +112,11 @@ async fn the_model_searches_reads_and_answers_and_the_conversation_keeps_every_s
     assert_eq!(notes.searches.lock().unwrap()[0], ("buzzards".to_string(), 8, false), "the default limit, and no rerank np cannot do");
 
     let first = seen.recv().await.unwrap().json();
-    assert_eq!(tool_names(&first), ["search_notes", "read_note", "list_folder"], "no rerank tool without a rerank endpoint");
+    assert_eq!(
+        tool_names(&first),
+        ["search_notes", "read_note", "list_folder", "current_time", "index_status", "recent_notes", "note_info"],
+        "no rerank tool without a rerank endpoint, and no task tool without an np that keeps tasks"
+    );
     assert!(first["tools"][0]["function"]["parameters"]["properties"].get("rerank").is_none());
 
     let second = seen.recv().await.unwrap().json();
@@ -234,7 +238,8 @@ async fn with_tools_off_the_turn_searches_first_without_asking() {
 async fn the_rerank_option_and_tool_are_offered_only_when_they_can_work() {
     let base = "http://127.0.0.1:9/v1";
     let plain = tools::specs(&ChatSettings::default(), &remote(base));
-    assert_eq!(plain.iter().map(|s| s.name).collect::<Vec<_>>(), ["search_notes", "read_note", "list_folder"]);
+    assert!(!plain.iter().any(|s| s.name == "rerank_notes"));
+    assert!(plain[0].parameters["properties"].get("rerank").is_none());
 
     let local = tools::specs(&ChatSettings { local_rerank: true, ..ChatSettings::default() }, &remote(base));
     assert!(local[0].parameters["properties"].get("rerank").is_some());
@@ -373,4 +378,119 @@ fn every_tool_has_a_line_while_it_runs() {
     assert_eq!(tools::working_line("list_folder", "{}"), "listing the top folder");
     assert_eq!(tools::working_line("list_folder", "not json"), "listing the top folder");
     assert_eq!(tools::working_line("rerank_notes", "{}"), "ranking notes");
+}
+
+/// A folder whose notes changed at known moments, and whose np keeps tasks and reports on its index.
+struct Dated;
+
+/// 2026-12-04 12:00 UTC.
+const NOON: i64 = 1_796_385_600_000;
+const HOUR: i64 = 3_600_000;
+
+impl Notes for Dated {
+    async fn search(&self, _q: &str, _l: u8, _r: bool) -> Result<Found, String> {
+        Ok(Found { hits: Vec::new(), reranked: false, note: None })
+    }
+    fn read(&self, rel: &str) -> Result<String, String> {
+        match rel {
+            "long.md" => Ok("# Long\n\nOne two three.\n\n## Later\n".to_string()),
+            _ => Err(format!("{rel} is not a note in this folder")),
+        }
+    }
+    fn list(&self) -> Result<Vec<(String, bool)>, String> {
+        Ok(Vec::new())
+    }
+    fn name(&self) -> String {
+        "Birds".into()
+    }
+    fn changed(&self) -> Result<Vec<(String, i64)>, String> {
+        Ok(vec![
+            ("old.md".into(), NOON - 30 * 24 * HOUR),
+            ("long.md".into(), NOON - 2 * HOUR),
+            ("yesterday.md".into(), NOON - 20 * HOUR),
+        ])
+    }
+    async fn index_status(&self) -> Result<Value, String> {
+        Ok(json!({ "notes": 3, "embedded": 2, "keywordOnly": 1, "notYetIndexed": 0 }))
+    }
+    async fn open_tasks(&self, filter: TaskFilter) -> Result<Value, String> {
+        Ok(json!({ "tasks": [{ "path": "long.md", "line": 3, "text": "Order toner", "date": "2026-12-03" }],
+                   "total": 1, "filter": { "folder": filter.folder, "limit": filter.limit } }))
+    }
+}
+
+fn dated_settings() -> ChatSettings {
+    ChatSettings {
+        now_ms: Some(NOON),
+        local_time: LocalTime { offset_minutes: 60, zone: "Europe/Berlin".into() },
+        tasks: true,
+        ..ChatSettings::default()
+    }
+}
+
+async fn run_local(name: &str, args: &str) -> (Value, String) {
+    let ran = tools::run(&Dated, &remote("http://127.0.0.1:9/v1"), &dated_settings(), name, args).await;
+    (serde_json::from_str(&ran.result).unwrap(), ran.summary)
+}
+
+#[tokio::test]
+async fn the_model_can_ask_what_time_it_is_where_the_person_is() {
+    let (now, summary) = run_local("current_time", "{}").await;
+    assert_eq!(now["date"], "2026-12-04");
+    assert_eq!(now["time"], "13:00", "noon UTC is one o'clock in Berlin");
+    assert_eq!(now["weekday"], "Friday");
+    assert_eq!(now["timeZone"], "Europe/Berlin");
+    assert_eq!(summary, "checked the time · Friday 2026-12-04");
+}
+
+#[tokio::test]
+async fn recent_notes_are_newest_first_and_limited_to_the_days_asked() {
+    let (week, summary) = run_local("recent_notes", "{}").await;
+    assert_eq!(week["notes"], json!([
+        { "path": "long.md", "changed": "2026-12-04 11:00" },
+        { "path": "yesterday.md", "changed": "2026-12-03 17:00" }
+    ]));
+    assert_eq!(summary, "looked for notes changed in 7 days · 2 found");
+    let (one, _) = run_local("recent_notes", r#"{"days":1,"limit":1}"#).await;
+    assert_eq!(one["notes"].as_array().unwrap().len(), 1);
+    assert_eq!(one["more"], 1, "the model hears that there were more");
+}
+
+#[tokio::test]
+async fn a_note_can_be_sized_up_without_being_read() {
+    let (facts, summary) = run_local("note_info", r#"{"path":"long.md"}"#).await;
+    assert_eq!(facts["headings"], json!(["# Long", "## Later"]));
+    assert_eq!(facts["changed"], "2026-12-04 11:00");
+    assert!(facts.get("text").is_none(), "the point is not to hand over the text");
+    assert_eq!(summary, "looked at long.md · 7 words");
+    let (missing, _) = run_local("note_info", r#"{"path":"nope.md"}"#).await;
+    assert!(missing["error"].as_str().unwrap().contains("not a note"));
+}
+
+#[tokio::test]
+async fn the_index_and_the_tasks_come_from_the_folder() {
+    let (status, summary) = run_local("index_status", "{}").await;
+    assert_eq!(status["keywordOnly"], 1);
+    assert_eq!(summary, "checked the index · 2 of 3 notes found by meaning");
+    let (tasks, summary) = run_local("open_tasks", r#"{"folder":"daily"}"#).await;
+    assert_eq!(tasks["tasks"][0]["text"], "Order toner");
+    assert_eq!(tasks["filter"], json!({ "folder": "daily", "limit": 30 }), "the default limit is applied before np is asked");
+    assert_eq!(summary, "listed 1 open task");
+}
+
+#[tokio::test]
+async fn tasks_are_neither_offered_nor_run_where_np_keeps_none() {
+    let settings = ChatSettings { tasks: false, ..dated_settings() };
+    let names: Vec<&str> = tools::specs(&settings, &remote("http://127.0.0.1:9/v1")).iter().map(|s| s.name).collect();
+    assert!(!names.contains(&"open_tasks"), "{names:?}");
+    let ran = tools::run(&Dated, &remote("http://127.0.0.1:9/v1"), &settings, "open_tasks", "{}").await;
+    assert!(ran.result.contains("no such tool"));
+    let names: Vec<&str> = tools::specs(&dated_settings(), &remote("http://127.0.0.1:9/v1")).iter().map(|s| s.name).collect();
+    assert!(names.contains(&"open_tasks"));
+}
+
+#[tokio::test]
+async fn a_folder_that_cannot_answer_says_so_rather_than_inventing_numbers() {
+    let ran = tools::run(&folder(), &remote("http://127.0.0.1:9/v1"), &ChatSettings::default(), "index_status", "{}").await;
+    assert!(ran.result.contains("cannot report on its index"), "{}", ran.result);
 }

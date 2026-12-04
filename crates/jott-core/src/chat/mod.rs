@@ -4,9 +4,10 @@
 //! The loop depends on [`Notes`] rather than on the session, so it can be tested with a few notes in memory and a
 //! fake model server. [`VaultSession`](crate::ipc::VaultSession) implements it for real in `session.rs`.
 
+pub mod local;
 mod service;
 mod session;
-pub use service::{Allowed, ChatConfig, ChatFailure, ChatService, ChatSettingsDto, ChatStatus, HostAsk, Place, TurnDto};
+pub use service::{Allowed, ChatConfig, ChatFailure, ChatService, ChatSettingsDto, ChatStatus, Here, HostAsk, Place, TurnDto};
 pub use session::SessionNotes;
 pub mod tools;
 
@@ -39,6 +40,30 @@ pub trait Notes: Send + Sync {
     fn list(&self) -> Result<Vec<(String, bool)>, String>;
     /// The folder's name, for the system prompt.
     fn name(&self) -> String;
+
+    /// Every note with its last change, in milliseconds since the Unix epoch.
+    fn changed(&self) -> Result<Vec<(String, i64)>, String> {
+        Err("this folder cannot say when its notes changed".to_string())
+    }
+
+    /// How far np has got with the folder, as the JSON the model is handed.
+    fn index_status(&self) -> impl Future<Output = Result<serde_json::Value, String>> + Send {
+        async { Err("this folder cannot report on its index".to_string()) }
+    }
+
+    /// The open tasks np stored, as the JSON the model is handed.
+    fn open_tasks(&self, _filter: TaskFilter) -> impl Future<Output = Result<serde_json::Value, String>> + Send {
+        async { Err("this folder cannot list tasks".to_string()) }
+    }
+}
+
+/// What the model may narrow `open_tasks` by. Dates are `YYYY-MM-DD`; `folder` is a path prefix.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Deserialize)]
+pub struct TaskFilter {
+    pub folder: Option<String>,
+    pub since: Option<String>,
+    pub until: Option<String>,
+    pub limit: Option<u32>,
 }
 
 /// The servers a turn talks to, with their tokens already read from the credential store.
@@ -69,6 +94,20 @@ pub struct ChatSettings {
     /// Without tools: how many notes go into the prompt, and how much of each.
     pub fallback_notes: usize,
     pub fallback_note_cap: usize,
+    /// The person's clock, for `current_time` and for the dates the other tools print.
+    pub local_time: local::LocalTime,
+    /// Does this np keep tasks (`items.list`)? `open_tasks` is offered only then.
+    pub tasks: bool,
+    /// What "now" is, in milliseconds since the Unix epoch. `None` reads the system clock; tests pin it.
+    pub now_ms: Option<i64>,
+}
+
+impl ChatSettings {
+    pub fn now_ms(&self) -> i64 {
+        self.now_ms.unwrap_or_else(|| {
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
+        })
+    }
 }
 
 impl Default for ChatSettings {
@@ -83,6 +122,9 @@ impl Default for ChatSettings {
             use_tools: true,
             fallback_notes: 5,
             fallback_note_cap: 4_000,
+            local_time: local::LocalTime::default(),
+            tasks: false,
+            now_ms: None,
         }
     }
 }
@@ -155,6 +197,7 @@ fn system_prompt(folder: &str) -> String {
         "You are the assistant in Jott, a notes app. You answer questions about the notes in the folder \u{201c}{folder}\u{201d}.\n\
          - Find and read the relevant notes before you answer. Use the tools when you have them.\n\
          - Answer from what the notes say. When they do not contain the answer, say so plainly.\n\
+         - When the question depends on today's date, check the current time first.\n\
          - Cite every note you used by its path in backticks, for example `field-log/2026-11-14.md`.\n\
          - Never invent a path or a quotation."
     )

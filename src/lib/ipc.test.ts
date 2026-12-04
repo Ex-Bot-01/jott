@@ -157,3 +157,12 @@ describe('versions and sync', () => {
     for (const state of camelVariants(historyRust, 'Existing')) expect(block).toContain(`'${state}'`)
   })
 })
+
+describe('the clock the chat sends', () => {
+  it('counts minutes east of UTC, the way core reads them', async () => {
+    const { localClock } = await import('./ipc')
+    const at = new Date()
+    expect(localClock(at).offsetMinutes).toBe(-at.getTimezoneOffset())
+    expect(typeof localClock(at).zone).toBe('string')
+  })
+})

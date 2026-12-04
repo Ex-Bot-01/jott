@@ -4,6 +4,7 @@
 //! The settings live in `chat.json` in Jott's data folder, never in the vault. The tokens live in the credential
 //! store. A conversation belongs to one folder and is not saved; opening another folder starts a new one.
 
+use super::local::LocalTime;
 use super::{run_turn, ChatEvent, ChatSettings, Notes, Remote, SessionNotes};
 use crate::ipc::VaultSession;
 use crate::llm::{Endpoint, LlmClient, LlmError, Message, SecretStore, Slot};
@@ -145,6 +146,14 @@ struct Conversation {
     generation: u64,
 }
 
+/// What a turn needs to know about where it runs: whether np can rerank and keep tasks here, and the person's clock.
+#[derive(Debug, Clone, Default)]
+pub struct Here {
+    pub local_rerank: bool,
+    pub tasks: bool,
+    pub clock: LocalTime,
+}
+
 pub struct ChatService {
     data: PathBuf,
     secrets: Arc<dyn SecretStore>,
@@ -269,18 +278,23 @@ impl ChatService {
         self.persist(&config)
     }
 
-    /// Asks the model about the notes in the open folder.
+    /// Asks the model about the notes in the open folder. `clock` is the person's, as the window reports it.
     pub async fn send(
         &self,
         session: Arc<VaultSession>,
         mode: String,
         question: String,
+        clock: LocalTime,
         emit: impl FnMut(ChatEvent) + Send + 'static,
     ) -> Result<TurnDto, ChatFailure> {
         let vault = session.vault().to_path_buf();
         let status = session.reranker_status().await;
-        let local_rerank = status.supported && status.present == Some(true);
-        self.send_with(SessionNotes { session, mode }, &vault, local_rerank, question, emit).await
+        let here = Here {
+            local_rerank: status.supported && status.present == Some(true),
+            tasks: session.keeps_tasks(),
+            clock,
+        };
+        self.send_with(SessionNotes { session, mode }, &vault, here, question, emit).await
     }
 
     /// [`send`](Self::send) for any [`Notes`], so it can be tested without np.
@@ -288,7 +302,7 @@ impl ChatService {
         &self,
         notes: N,
         vault: &Path,
-        local_rerank: bool,
+        here: Here,
         question: String,
         mut emit: impl FnMut(ChatEvent) + Send + 'static,
     ) -> Result<TurnDto, ChatFailure> {
@@ -313,8 +327,10 @@ impl ChatService {
         };
         let settings = ChatSettings {
             notes_per_search: config.notes_per_search,
-            local_rerank,
+            local_rerank: here.local_rerank,
             use_tools: config.use_tools && !tools_refused,
+            local_time: here.clock,
+            tasks: here.tasks,
             ..ChatSettings::default()
         };
 

@@ -658,7 +658,25 @@ export const chatSetToken = (slot: TokenSlot, token: string | null) => invoke<Ch
 export const chatTest = (slot: TokenSlot, base: string, model: string, token: string | null) =>
   invoke<string[]>('chat_test', { slot, base, model, token })
 export const chatAllow = (hosts: string[]) => completed(invoke<void>('chat_allow', { hosts }))
-export const chatSend = (question: string, mode: SearchMode) => invoke<ChatTurn>('chat_send', { question, mode })
+/** The person's clock, so the model's `current_time` and the dates the tools print are the ones on their wall. */
+export interface LocalClock {
+  offsetMinutes: number
+  zone: string
+}
+
+export function localClock(at: Date = new Date()): LocalClock {
+  let zone = ''
+  try {
+    zone = Intl.DateTimeFormat().resolvedOptions().timeZone ?? ''
+  } catch {
+    zone = ''
+  }
+  // `getTimezoneOffset` counts minutes *behind* UTC; core wants minutes east of it.
+  return { offsetMinutes: -at.getTimezoneOffset(), zone }
+}
+
+export const chatSend = (question: string, mode: SearchMode) =>
+  invoke<ChatTurn>('chat_send', { question, mode, clock: localClock() })
 export const chatStop = () => invoke<boolean>('chat_stop')
 export const chatReset = () => completed(invoke<void>('chat_reset'))
 /** The panel opened: np may load its models now rather than during the first question. Answers at once. */

@@ -1113,6 +1113,56 @@ impl VaultSession {
             .map_err(|fault| IpcError::np_fault(&fault))
     }
 
+    /// How far np has got with this folder, for the chat's `index_status`: the notes by what np has done with them,
+    /// what the queue still holds, and whether the two models are there. Every number is Jott's own record or
+    /// np's answer; nothing is estimated.
+    pub async fn index_facts(&self) -> Result<serde_json::Value, IpcError> {
+        let listing = self.listing()?;
+        let (mut notes, mut embedded, mut keyword_only, mut waiting, mut refused) = (0u64, 0u64, 0u64, 0u64, 0u64);
+        for node in listing.nodes.iter().filter(|n| n.kind == EntryKind::Note) {
+            notes += 1;
+            match node.state {
+                Some(StampState::Embedded) => embedded += 1,
+                Some(StampState::Indexed) => keyword_only += 1,
+                Some(StampState::Refused(_)) => refused += 1,
+                Some(StampState::Waiting) | None => waiting += 1,
+            }
+        }
+        let queue = self.queue.report().await;
+        let embeddings = match self.queue.consent() {
+            crate::vault::store::Consent::Granted => "on",
+            crate::vault::store::Consent::Declined => "off: the person declined",
+            crate::vault::store::Consent::Undecided => "off: not set up yet",
+        };
+        let reranker = self.reranker_status().await;
+        let ranking_model = match (reranker.supported, reranker.present) {
+            (false, _) => "not available in this np",
+            (true, Some(true)) => "ready",
+            (true, Some(false)) => "not downloaded",
+            (true, None) => "unknown",
+        };
+        let mut facts = serde_json::json!({
+            "notes": notes,
+            "embedded": embedded,
+            "keywordOnly": keyword_only,
+            "notYetIndexed": waiting,
+            "refused": refused,
+            "queuedForNp": queue.waiting,
+            "heldUntilEmbeddingsAreAllowed": queue.held_for_consent,
+            "embeddings": embeddings,
+            "rankingModel": ranking_model,
+        });
+        if let Some(backoff) = queue.backoff {
+            facts["paused"] = serde_json::json!(backoff);
+        }
+        Ok(facts)
+    }
+
+    /// Does this np keep tasks? The chat offers `open_tasks` only then.
+    pub fn keeps_tasks(&self) -> bool {
+        self.pool.info().methods.iter().any(|m| m == "items.list")
+    }
+
     /// A search for the chat. It waits longer than the search box, because a model told "np was slow" can only give
     /// up on the question; and a reranked search that runs out of time is asked once more without the reranker,
     /// which is the stage most likely to be slow on a computer without a GPU.

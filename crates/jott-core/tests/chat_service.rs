@@ -3,7 +3,7 @@
 
 mod llm_fake;
 
-use jott_core::chat::{ChatEvent, ChatService, ChatSettingsDto, Found, Hit, Notes, Place};
+use jott_core::chat::{ChatEvent, ChatService, ChatSettingsDto, Found, Here, Hit, Notes, Place};
 use jott_core::llm::{MemorySecrets, SecretStore, Slot};
 use llm_fake::{fake, json_answer, sse_answer, PAUSE};
 use serde_json::json;
@@ -101,21 +101,21 @@ async fn nothing_is_sent_until_the_folder_allows_every_server_that_would_read_it
     let (chat, _) = service(data.path());
     let vault = data.path().join("Birds");
 
-    let failure = chat.send_with(OneNote, &vault, false, "hi".into(), |_| {}).await.unwrap_err();
+    let failure = chat.send_with(OneNote, &vault, Here::default(), "hi".into(), |_| {}).await.unwrap_err();
     assert_eq!(failure.kind, "notConfigured");
 
     let mut both = settings(&base);
     both.rerank_base_url = "http://10.0.0.7:8080".into();
     both.rerank_model = "bge".into();
     chat.save_settings(both).unwrap();
-    let failure = chat.send_with(OneNote, &vault, false, "hi".into(), |_| {}).await.unwrap_err();
+    let failure = chat.send_with(OneNote, &vault, Here::default(), "hi".into(), |_| {}).await.unwrap_err();
     assert_eq!(failure.kind, "consentNeeded");
     let hosts: Vec<(&str, Place, &str)> = failure.hosts.iter().map(|h| (h.host.as_str(), h.place, h.role)).collect();
     assert_eq!(hosts, [(&base[7..base.len() - 3], Place::ThisComputer, "chat"), ("10.0.0.7:8080", Place::Network, "rerank")]);
 
     let all: Vec<String> = failure.hosts.iter().map(|h| h.host.clone()).collect();
     chat.allow(&vault, &all).unwrap();
-    let turn = chat.send_with(OneNote, &vault, false, "hi".into(), |_| {}).await.unwrap();
+    let turn = chat.send_with(OneNote, &vault, Here::default(), "hi".into(), |_| {}).await.unwrap();
     assert_eq!(turn.text, "Hello.");
     assert!(seen.recv().await.is_some());
 
@@ -144,14 +144,14 @@ async fn one_conversation_per_folder_and_new_chat_starts_over() {
     chat.allow(&b, std::slice::from_ref(&host)).unwrap();
 
     let count = |body: serde_json::Value| body["messages"].as_array().unwrap().len();
-    chat.send_with(OneNote, &a, false, "first".into(), |_| {}).await.unwrap();
+    chat.send_with(OneNote, &a, Here::default(), "first".into(), |_| {}).await.unwrap();
     assert_eq!(count(seen.recv().await.unwrap().json()), 2, "system and question");
-    chat.send_with(OneNote, &a, false, "second".into(), |_| {}).await.unwrap();
+    chat.send_with(OneNote, &a, Here::default(), "second".into(), |_| {}).await.unwrap();
     assert_eq!(count(seen.recv().await.unwrap().json()), 4, "the first exchange came along");
-    chat.send_with(OneNote, &b, false, "elsewhere".into(), |_| {}).await.unwrap();
+    chat.send_with(OneNote, &b, Here::default(), "elsewhere".into(), |_| {}).await.unwrap();
     assert_eq!(count(seen.recv().await.unwrap().json()), 2, "another folder starts its own conversation");
     chat.reset();
-    chat.send_with(OneNote, &b, false, "again".into(), |_| {}).await.unwrap();
+    chat.send_with(OneNote, &b, Here::default(), "again".into(), |_| {}).await.unwrap();
     assert_eq!(count(seen.recv().await.unwrap().json()), 2, "New chat forgets what was said");
 }
 
@@ -172,7 +172,7 @@ async fn stop_ends_the_answer_and_the_question_is_not_kept() {
         let chat = chat.clone();
         let vault = vault.clone();
         tokio::spawn(async move {
-            chat.send_with(OneNote, &vault, false, "slow one".into(), move |e| {
+            chat.send_with(OneNote, &vault, Here::default(), "slow one".into(), move |e| {
                 if matches!(e, ChatEvent::Text(_)) {
                     if let Some(tx) = first_text.lock().unwrap().take() {
                         let _ = tx.send(());
@@ -183,14 +183,14 @@ async fn stop_ends_the_answer_and_the_question_is_not_kept() {
         })
     };
     got_text.await.unwrap();
-    let busy = chat.send_with(OneNote, &vault, false, "meanwhile".into(), |_| {}).await.unwrap_err();
+    let busy = chat.send_with(OneNote, &vault, Here::default(), "meanwhile".into(), |_| {}).await.unwrap_err();
     assert_eq!(busy.kind, "busy");
     assert!(chat.stop());
     let stopped = tokio::time::timeout(std::time::Duration::from_secs(2), running).await.expect("Stop is quick").unwrap();
     assert_eq!(stopped.unwrap_err().kind, "stopped");
     assert!(!chat.stop(), "nothing left to stop");
 
-    chat.send_with(OneNote, &vault, false, "next".into(), |_| {}).await.unwrap();
+    chat.send_with(OneNote, &vault, Here::default(), "next".into(), |_| {}).await.unwrap();
     let _ = seen.recv().await;
     let next = seen.recv().await.unwrap().json();
     let sent: Vec<&str> = next["messages"].as_array().unwrap().iter().map(|m| m["content"].as_str().unwrap_or("")).collect();
@@ -213,16 +213,16 @@ async fn a_model_that_refused_tools_is_not_offered_them_again_until_the_settings
     let vault = data.path().join("Birds");
     chat.allow(&vault, &[base[7..base.len() - 3].to_string()]).unwrap();
 
-    let first = chat.send_with(OneNote, &vault, false, "one".into(), |_| {}).await.unwrap();
+    let first = chat.send_with(OneNote, &vault, Here::default(), "one".into(), |_| {}).await.unwrap();
     assert!(first.tools_refused);
     assert_eq!(first.used, vec!["kestrel.md"]);
     let _ = seen.recv().await;
     let _ = seen.recv().await;
-    chat.send_with(OneNote, &vault, false, "two".into(), |_| {}).await.unwrap();
+    chat.send_with(OneNote, &vault, Here::default(), "two".into(), |_| {}).await.unwrap();
     assert!(seen.recv().await.unwrap().json().get("tools").is_none(), "no second refusal to sit through");
 
     chat.save_settings(settings(&base)).unwrap();
-    chat.send_with(OneNote, &vault, false, "three".into(), |_| {}).await.unwrap();
+    chat.send_with(OneNote, &vault, Here::default(), "three".into(), |_| {}).await.unwrap();
     assert!(seen.recv().await.unwrap().json().get("tools").is_some());
 }
 

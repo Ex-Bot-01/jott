@@ -724,10 +724,16 @@ pub fn chat_allow(hosts: Vec<String>, app: State<'_, App>) -> Result<(), ChatFai
 
 /// Asks about the open folder. Text and tool steps arrive as `chat://event` while the answer is written.
 #[tauri::command]
-pub async fn chat_send(question: String, mode: String, handle: AppHandle, app: State<'_, App>) -> Result<TurnDto, ChatFailure> {
+pub async fn chat_send(
+    question: String,
+    mode: String,
+    clock: Option<jott_core::chat::local::LocalTime>,
+    handle: AppHandle,
+    app: State<'_, App>,
+) -> Result<TurnDto, ChatFailure> {
     let session = app.current().map_err(|_| no_vault_failure())?;
     let chat = app.chat.clone();
-    chat.send(session, mode, question, move |event| {
+    chat.send(session, mode, question, clock.unwrap_or_default(), move |event| {
         let _ = handle.emit("chat://event", &event);
     })
     .await
