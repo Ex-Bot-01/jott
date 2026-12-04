@@ -1116,6 +1116,35 @@ instruct model) is the quickest to set up.
 10. **Company network.** If your server is behind the company proxy, *Test connection* should work wherever the
     browser trusts the server's certificate.
 
+## 2b-zo. Since 0.3.0: models when you ask for them
+
+Design: [`docs/superpowers/specs/2026-12-04-models-and-chat-tools-design.md`](superpowers/specs/2026-12-04-models-and-chat-tools-design.md).
+Start with a folder whose models are not downloaded yet (a new folder will do). For 8–11 you need an embedding server
+you can reach, for example llama.cpp started with `--embedding`, or Ollama with an embedding model pulled.
+
+1. **No download on its own.** Open the folder and switch reranking on in Settings. Watch the status line and the
+   folder `%APPDATA%\note-processor`: nothing downloads. A search still answers, in its original order.
+2. **First-start card.** On a fresh install it says the embedding model is highly recommended and the ranking model
+   optional. *Not now* never shows it again; *Open Settings → Models* opens the section.
+3. **Download.** In Settings → Models press *Download* on the embedding model: the row shows the size and a progress
+   bar, then *ready*, and searches start finding notes by meaning. Do the same for the ranking model.
+4. **Cancel.** Start a download and press *Cancel*: it stops. Press *Download* again: it starts from the beginning and
+   finishes.
+5. **By hand.** Under *Download the ranking model with your browser instead*, open the link, then *Choose the downloaded
+   file…*. The row turns *ready*.
+6. **Long notes scroll** in the installed app, with the mouse wheel and with the keyboard.
+7. **Chat.** Ask what day it is, what changed this week, and which tasks are open. Each answer shows the tool it used.
+   Ask something that needs a search right after opening the folder: it may take a while, but it should not fail.
+8. **Embedding server.** In Settings → Models → *Use an embedding server instead*, enter the address (llama.cpp:
+   `http://localhost:8080/v1`) and the model name, then *Test and fill in the width*: it says how wide the vectors are.
+   Try a wrong port: it says no server answered. *Save*.
+9. **Token.** If your server needs one, type it and *Save*. Windows Credential Manager → Windows Credentials has an
+   entry for `embed-endpoint` under Jott, and `%APPDATA%\jott\embed-server.json` holds no token.
+10. **Use it, per folder.** Press *Use this server*. A card names the server and where it is. Search before answering:
+    the result says it searched by words only. *Allow for this folder*: the notes are embedded by the server (watch its
+    log), and searches find notes by meaning. Open another folder: it asks again.
+11. **Stop using it.** Press *Stop using it*: searches go back to the model on this computer if it is downloaded.
+
 ## 4. The question only Windows can answer: write-lock contention
 
 np takes a lock on the workspace while it indexes, and on Windows that lock is a file others cannot open.
