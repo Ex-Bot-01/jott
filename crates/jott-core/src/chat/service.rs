@@ -421,13 +421,15 @@ pub fn place(host: &str) -> Place {
     if let Ok(ip) = name.parse::<std::net::Ipv4Addr>() {
         return if ip.is_private() || ip.is_link_local() { Place::Network } else { Place::Internet };
     }
+    // Before the name rules: an IPv6 address has no dot, and would otherwise be taken for a local host name.
+    if let Ok(ip) = name.parse::<std::net::Ipv6Addr>() {
+        let first = ip.segments()[0];
+        let unique_local = first & 0xfe00 == 0xfc00;
+        let link_local = first & 0xffc0 == 0xfe80;
+        return if unique_local || link_local { Place::Network } else { Place::Internet };
+    }
     if name.ends_with(".local") || name.ends_with(".lan") || name.ends_with(".home.arpa") || name.ends_with(".internal") || !name.contains('.') {
         return Place::Network;
-    }
-    if name.starts_with("fd") || name.starts_with("fc") || name.starts_with("fe80") {
-        if name.parse::<std::net::Ipv6Addr>().is_ok() {
-            return Place::Network;
-        }
     }
     Place::Internet
 }
@@ -447,6 +449,8 @@ mod tests {
             ("gpu-box:8000", Place::Network),
             ("llm.lan", Place::Network),
             ("[fd00::2]:80", Place::Network),
+            ("[fe80::1]:80", Place::Network),
+            ("[2001:db8::1]:443", Place::Internet),
             ("8.8.8.8", Place::Internet),
             ("llm.example.com", Place::Internet),
         ] {
