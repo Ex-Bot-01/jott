@@ -4229,7 +4229,9 @@ describe('the window mounts', () => {
       q('chat-allow')!.click()
       await vi.waitFor(() => expect(q('chat-used')).not.toBeNull())
       expect(chatStub.allowedHosts).toEqual([['localhost:1234']])
-      expect(chatStub.sent.at(-1)).toEqual({ question: 'Where is my inbox?', mode: 'hybrid' })
+      expect(chatStub.sent.at(-1)).toMatchObject({ question: 'Where is my inbox?', mode: 'hybrid' })
+      // The person's clock travels with the question, so "yesterday" means their yesterday.
+      expect(chatStub.sent.at(-1)?.clock).toEqual({ offsetMinutes: -new Date().getTimezoneOffset(), zone: expect.any(String) })
       const answer = document.querySelector('[data-role="assistant"]') as HTMLElement
       expect(answer.dataset.state).toBe('done')
       expect(answer.textContent).toContain('It is in inbox.md.')
