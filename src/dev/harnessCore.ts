@@ -402,6 +402,7 @@ function chatAnswer(question: string): Promise<ChatTurn> {
       fakeChat.timers = []
       reject({ kind: 'stopped', message: 'Stopped.' })
     }
+    at(50, () => bus.emit('chat://event', { type: 'working', text: `searching “${words[0] ?? question}”` }))
     at(300, () => bus.emit('chat://event', { type: 'step', text: `searched “${words[0] ?? question}” · ${notes.length} notes` }))
     at(700, () => bus.emit('chat://event', { type: 'step', text: `read ${hit.rel}` }))
     pieces.forEach((piece, i) => at(900 + i * 45, () => bus.emit('chat://event', { type: 'text', text: piece })))
@@ -649,6 +650,8 @@ export async function invoke<T>(cmd: string, args: Record<string, unknown> = {})
       case 'chat_stop':
         fakeChat.stop?.()
         return true
+      case 'chat_warm':
+        return null
       case 'chat_reset':
         return null
       default:

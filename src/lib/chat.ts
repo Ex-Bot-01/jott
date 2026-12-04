@@ -13,6 +13,8 @@ export interface ChatEntry {
   notices: string[]
   /** Notes the model read. */
   used: string[]
+  /** The tool running right now, and when it started, so the panel can show a clock beside it. */
+  working: { text: string; since: number } | null
   state: 'writing' | 'done' | 'stopped' | 'failed'
   error?: string
 }
@@ -20,22 +22,25 @@ export interface ChatEntry {
 let nextId = 1
 
 export function userEntry(text: string): ChatEntry {
-  return { id: nextId++, role: 'user', text, steps: [], notices: [], used: [], state: 'done' }
+  return { id: nextId++, role: 'user', text, steps: [], notices: [], used: [], working: null, state: 'done' }
 }
 
 export function answerEntry(): ChatEntry {
-  return { id: nextId++, role: 'assistant', text: '', steps: [], notices: [], used: [], state: 'writing' }
+  return { id: nextId++, role: 'assistant', text: '', steps: [], notices: [], used: [], working: null, state: 'writing' }
 }
 
 /** Applies a streamed event to the answer being written, which is the last entry. Events that arrive when no answer
  *  is being written (a late one after Stop) change nothing. */
-export function applyEvent(entries: ChatEntry[], event: ChatEvent): ChatEntry[] {
+export function applyEvent(entries: ChatEntry[], event: ChatEvent, now: number = Date.now()): ChatEntry[] {
   const last = entries[entries.length - 1]
   if (!last || last.role !== 'assistant' || last.state !== 'writing') return entries
   const next: ChatEntry = { ...last }
   if (event.type === 'text') next.text = last.text + event.text
-  else if (event.type === 'step') next.steps = [...last.steps, event.text]
-  else next.notices = [...last.notices, event.text]
+  else if (event.type === 'working') next.working = { text: event.text, since: now }
+  else if (event.type === 'step') {
+    next.steps = [...last.steps, event.text]
+    next.working = null
+  } else next.notices = [...last.notices, event.text]
   return [...entries.slice(0, -1), next]
 }
 
@@ -47,11 +52,17 @@ export function finishAnswer(
   const last = entries[entries.length - 1]
   if (!last || last.role !== 'assistant' || last.state !== 'writing') return entries
   if ('failure' in end) {
-    if (end.failure.kind === 'stopped') return [...entries.slice(0, -1), { ...last, state: 'stopped' }]
-    return [...entries.slice(0, -1), { ...last, state: 'failed', error: failureWords(end.failure) }]
+    if (end.failure.kind === 'stopped') return [...entries.slice(0, -1), { ...last, working: null, state: 'stopped' }]
+    return [...entries.slice(0, -1), { ...last, working: null, state: 'failed', error: failureWords(end.failure) }]
   }
   // The finished text is the authority: a stream event lost on the way must not leave the answer short.
-  return [...entries.slice(0, -1), { ...last, text: end.text || last.text, used: end.used, state: 'done' }]
+  return [...entries.slice(0, -1), { ...last, text: end.text || last.text, used: end.used, working: null, state: 'done' }]
+}
+
+/** The running tool's line: "searching “owls” · 12 s". Seconds appear only once the wait is long enough to notice. */
+export function workingWords(working: { text: string; since: number }, now: number): string {
+  const seconds = Math.floor((now - working.since) / 1000)
+  return seconds >= 3 ? `${working.text} · ${seconds} s` : `${working.text}…`
 }
 
 export type Segment =

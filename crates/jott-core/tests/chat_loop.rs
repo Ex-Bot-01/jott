@@ -33,7 +33,7 @@ impl Notes for MemNotes {
             .take(limit as usize)
             .map(|(path, text)| Hit { path: path.clone(), snippet: Some(text.chars().take(30).collect()), score: 0.5 })
             .collect();
-        Ok(Found { hits, reranked: rerank })
+        Ok(Found { hits, reranked: rerank, note: None })
     }
     fn read(&self, rel: &str) -> Result<String, String> {
         self.notes.get(rel).cloned().ok_or_else(|| format!("{rel} is not a note in this folder"))
@@ -99,7 +99,9 @@ async fn the_model_searches_reads_and_answers_and_the_conversation_keeps_every_s
     assert_eq!(
         events,
         vec![
+            ChatEvent::Working("searching \u{201c}buzzards\u{201d}".into()),
             ChatEvent::Step("searched \u{201c}buzzards\u{201d} · 1 note".into()),
+            ChatEvent::Working("reading field-log/2026-11-14.md".into()),
             ChatEvent::Step("read field-log/2026-11-14.md".into()),
             ChatEvent::Text("Two buzzards, on 14 November (`field-log/2026-11-14.md`).".into()),
         ]
@@ -169,7 +171,8 @@ async fn a_bad_call_is_answered_to_the_model_rather_than_failing_the_turn() {
     assert!(second["messages"][3]["content"].as_str().unwrap().contains("not a note in this folder"));
     let third = seen.recv().await.unwrap().json();
     assert!(third["messages"][5]["content"].as_str().unwrap().contains("no such tool"));
-    assert!(matches!(&events[1], ChatEvent::Step(s) if s.starts_with("delete_note failed")));
+    assert!(matches!(&events[2], ChatEvent::Working(s) if s == "running delete_note"));
+    assert!(matches!(&events[3], ChatEvent::Step(s) if s.starts_with("delete_note failed")));
 }
 
 #[tokio::test]
@@ -274,7 +277,8 @@ async fn rerank_notes_sends_each_notes_title_and_body_and_hands_back_the_order()
     assert_eq!(result["ranked"][0]["path"], "field-log/2026-11-14.md");
     assert_eq!(result["ranked"][1]["path"], "kestrel.md");
     assert_eq!(result["unreadable"], json!(["nope.md"]));
-    assert_eq!(events[0], ChatEvent::Step("ranked 2 notes for \u{201c}buzzards\u{201d}".into()));
+    assert_eq!(events[0], ChatEvent::Working("ranking notes".into()));
+    assert_eq!(events[1], ChatEvent::Step("ranked 2 notes for \u{201c}buzzards\u{201d}".into()));
 }
 
 #[tokio::test]
@@ -328,4 +332,45 @@ fn events_reach_the_window_as_a_type_and_a_text() {
     assert_eq!(serde_json::to_value(ChatEvent::Step("read kestrel.md".into())).unwrap(), json!({"type": "step", "text": "read kestrel.md"}));
     assert_eq!(serde_json::to_value(ChatEvent::Text("Hi".into())).unwrap(), json!({"type": "text", "text": "Hi"}));
     assert_eq!(serde_json::to_value(ChatEvent::Notice("n".into())).unwrap()["type"], "notice");
+    assert_eq!(serde_json::to_value(ChatEvent::Working("reading a.md".into())).unwrap()["type"], "working");
+}
+
+/// A search np answered only on the second try, without its reranker, tells the model so: an answer built on an
+/// unranked list should not be presented as a ranked one.
+#[tokio::test]
+async fn a_search_that_fell_back_says_so_to_the_model_and_the_window() {
+    struct Slow;
+    impl Notes for Slow {
+        async fn search(&self, _q: &str, _l: u8, _r: bool) -> Result<Found, String> {
+            Ok(Found {
+                hits: vec![Hit { path: "kestrel.md".into(), snippet: None, score: 0.4 }],
+                reranked: false,
+                note: Some("np did not answer search within 180 s; searched again without reranking".into()),
+            })
+        }
+        fn read(&self, _rel: &str) -> Result<String, String> {
+            Err("no".into())
+        }
+        fn list(&self) -> Result<Vec<(String, bool)>, String> {
+            Ok(Vec::new())
+        }
+        fn name(&self) -> String {
+            "Birds".into()
+        }
+    }
+    let settings = ChatSettings { local_rerank: true, ..ChatSettings::default() };
+    let ran = tools::run(&Slow, &remote("http://127.0.0.1:9/v1"), &settings, "search_notes", r#"{"query":"kestrel","rerank":true}"#).await;
+    let result: Value = serde_json::from_str(&ran.result).unwrap();
+    assert_eq!(result["reranked"], false);
+    assert!(result["note"].as_str().unwrap().contains("without reranking"));
+    assert_eq!(ran.summary, "searched \u{201c}kestrel\u{201d} · 1 note · without reranking");
+}
+
+#[test]
+fn every_tool_has_a_line_while_it_runs() {
+    assert_eq!(tools::working_line("search_notes", r#"{"query":"owls"}"#), "searching \u{201c}owls\u{201d}");
+    assert_eq!(tools::working_line("read_note", r#"{"path":"a.md"}"#), "reading a.md");
+    assert_eq!(tools::working_line("list_folder", "{}"), "listing the top folder");
+    assert_eq!(tools::working_line("list_folder", "not json"), "listing the top folder");
+    assert_eq!(tools::working_line("rerank_notes", "{}"), "ranking notes");
 }

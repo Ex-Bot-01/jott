@@ -7,7 +7,7 @@
   import * as ipc from './ipc'
   import type { ChatFailure, ChatStatus, HostAsk } from './ipc'
   import type { SearchMode } from './searchSettings'
-  import { answerEntry, applyEvent, consentSentence, finishAnswer, segments, userEntry, type ChatEntry } from './chat'
+  import { answerEntry, applyEvent, consentSentence, finishAnswer, segments, userEntry, workingWords, type ChatEntry } from './chat'
   import { displayName } from './palette'
 
   let {
@@ -55,8 +55,19 @@
     input?.focus()
   }
 
+  /** Ticks once a second while a tool runs, so its clock moves. */
+  let now = $state(Date.now())
+  const running = $derived(entries.some((e) => e.working !== null))
+  $effect(() => {
+    if (!running) return
+    now = Date.now()
+    const timer = setInterval(() => (now = Date.now()), 1000)
+    return () => clearInterval(timer)
+  })
+
   onMount(() => {
     void refresh()
+    void ipc.chatWarm().catch(() => {})
     void ipc
       .onChatEvent((event) => {
         entries = applyEvent(entries, event)
@@ -193,6 +204,7 @@
               </ul>
             </details>
           {/if}
+          {#if entry.working}<p class="thinking" data-testid="chat-working">{workingWords(entry.working, now)}</p>{/if}
           {#each entry.notices as notice, i (i)}<p class="notice" data-testid="chat-notice">{notice}</p>{/each}
           {#each blocks(entry.text) as block, b (b)}
             {#if block.list}
@@ -205,7 +217,7 @@
               </p>
             {/if}
           {/each}
-          {#if entry.state === 'writing' && entry.text === ''}<p class="thinking">Thinking…</p>{/if}
+          {#if entry.state === 'writing' && entry.text === '' && !entry.working}<p class="thinking">Thinking…</p>{/if}
           {#if entry.state === 'stopped'}<p class="notice">Stopped.</p>{/if}
           {#if entry.state === 'failed'}<p class="error" data-testid="chat-error">{entry.error}</p>{/if}
           {#if entry.used.length > 0}

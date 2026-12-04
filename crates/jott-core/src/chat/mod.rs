@@ -26,6 +26,8 @@ pub struct Found {
     pub hits: Vec<Hit>,
     /// Did np's ranking model reorder these?
     pub reranked: bool,
+    /// Something the model should know about how the search ran, such as that it was asked again without reranking.
+    pub note: Option<String>,
 }
 
 /// What the loop needs from an open folder. Errors are sentences, because they go to the model as a tool result.
@@ -91,6 +93,9 @@ impl Default for ChatSettings {
 pub enum ChatEvent {
     /// More of the answer.
     Text(String),
+    /// A tool is running: "searching “buzzards”". The window shows it with a running clock until its step arrives,
+    /// so a slow search reads as slow rather than hung.
+    Working(String),
     /// A tool ran: the account for the folded line under the answer.
     Step(String),
     /// Something the person should know about how this answer was made.
@@ -177,6 +182,7 @@ async fn with_tools<N: Notes>(
         }
         working.push(Message::assistant(reply.text, reply.tool_calls.clone()));
         for call in &reply.tool_calls {
+            emit(ChatEvent::Working(tools::working_line(&call.function.name, &call.function.arguments)));
             let ran = tools::run(notes, remote, settings, &call.function.name, &call.function.arguments).await;
             emit(ChatEvent::Step(ran.summary));
             used.extend(ran.read);

@@ -9,6 +9,7 @@ import {
   resolveNote,
   segments,
   userEntry,
+  workingWords,
   CHAT_MIN,
 } from './chat'
 
@@ -26,6 +27,19 @@ describe('a conversation as events arrive', () => {
     expect(answer.steps).toEqual(['searched “buzzards” · 1 note'])
     expect(answer.notices).toEqual(['no tools'])
     expect(entries[0].text).toBe('Buzzards?')
+  })
+
+  it('shows the running tool until its step arrives, and drops it when the answer ends', () => {
+    let entries = [userEntry('q'), answerEntry()]
+    entries = applyEvent(entries, { type: 'working', text: 'searching “owls”' }, 1_000)
+    expect(entries[1].working).toEqual({ text: 'searching “owls”', since: 1_000 })
+    expect(workingWords(entries[1].working!, 1_500)).toBe('searching “owls”…')
+    expect(workingWords(entries[1].working!, 13_200)).toBe('searching “owls” · 12 s')
+    entries = applyEvent(entries, { type: 'step', text: 'searched “owls” · 2 notes' })
+    expect(entries[1].working).toBeNull()
+    entries = applyEvent(entries, { type: 'working', text: 'reading a.md' })
+    entries = finishAnswer(entries, { failure: { kind: 'stopped', message: 'Stopped.' } })
+    expect(entries[1].working).toBeNull()
   })
 
   it('ignores an event that arrives after the answer ended', () => {

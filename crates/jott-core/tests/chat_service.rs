@@ -14,7 +14,7 @@ struct OneNote;
 
 impl Notes for OneNote {
     async fn search(&self, _query: &str, _limit: u8, rerank: bool) -> Result<Found, String> {
-        Ok(Found { hits: vec![Hit { path: "kestrel.md".into(), snippet: None, score: 1.0 }], reranked: rerank })
+        Ok(Found { hits: vec![Hit { path: "kestrel.md".into(), snippet: None, score: 1.0 }], reranked: rerank, note: None })
     }
     fn read(&self, rel: &str) -> Result<String, String> {
         (rel == "kestrel.md").then(|| "The kestrel sat on the gatepost.".to_string()).ok_or_else(|| "no".to_string())
