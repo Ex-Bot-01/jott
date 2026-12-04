@@ -101,6 +101,31 @@ function search(query: string, prefix: boolean, mode: string, rerank = false): S
 
 /** The ranking model on the harness's pretend disk: there in a normal folder, unreachable in `?s=rerank-fail`. */
 const reranker: { present: boolean; error: string | null } = { present: scenario !== 'rerank-fail', error: null }
+/** Settings → Models' embedding row. A download runs for four seconds so its bar can be watched. */
+const embeddingModel = {
+  present: scenario !== 'consent' && scenario !== 'empty',
+  enabled: scenario !== 'consent' && scenario !== 'empty',
+  startedAt: null as number | null,
+}
+const EMBEDDING_BYTES = 309_855_456
+function embeddingStatus() {
+  const started = embeddingModel.startedAt
+  if (started !== null && Date.now() - started >= 4000) {
+    embeddingModel.present = true
+    embeddingModel.startedAt = null
+  }
+  const done = started === null ? null : Math.min(EMBEDDING_BYTES, Math.round(((Date.now() - started) / 4000) * EMBEDDING_BYTES))
+  return {
+    modelId: 'embeddinggemma-2',
+    present: embeddingModel.present,
+    bytesTotal: EMBEDDING_BYTES,
+    downloading: done === null ? null : { modelId: 'embeddinggemma-2', bytesDone: done, bytesTotal: EMBEDDING_BYTES },
+    busy: embeddingModel.startedAt === null ? null : 'fetching',
+    error: null,
+    enabled: embeddingModel.enabled,
+    external: false,
+  }
+}
 
 function rerankerStatus(): RerankerStatus {
   return {
@@ -537,6 +562,14 @@ export async function invoke<T>(cmd: string, args: Record<string, unknown> = {})
           reranker.error = 'could not open main for bge-reranker-v2-m3: could not resolve the configured host'
         }
         return rerankerStatus()
+      case 'embedding_model':
+        return embeddingStatus()
+      case 'download_embedding_model':
+        if (!embeddingModel.present && embeddingModel.startedAt === null) embeddingModel.startedAt = Date.now()
+        return embeddingStatus()
+      case 'cancel_model_download':
+        embeddingModel.startedAt = null
+        return null
       case 'install_reranker':
         reranker.present = true
         reranker.error = null
@@ -553,6 +586,7 @@ export async function invoke<T>(cmd: string, args: Record<string, unknown> = {})
         return undefined
       }
       case 'set_consent': {
+        embeddingModel.enabled = Boolean(args.granted)
         const outcome: ConsentOutcome = {
           granted: Boolean(args.granted),
           npRefused: null,

@@ -453,6 +453,25 @@ export interface RerankerStatus {
 export const rerankerStatus = () => invoke<RerankerStatus>('reranker_status')
 /** Start np's download of the ranking model if it is missing. Answers at once; the download runs on. */
 export const prepareReranker = () => invoke<RerankerStatus>('prepare_reranker')
+
+/** Settings → Models' embedding row. Every `null` is "nobody said", never "no". */
+export interface EmbeddingModelStatus {
+  modelId: string
+  present: boolean | null
+  bytesTotal: number | null
+  downloading: Downloading | null
+  /** `fetching` while the download Jott started runs. */
+  busy: string | null
+  /** The last download that failed, in note-processor's words. */
+  error: string | null
+  /** Embeddings are switched on for this folder. */
+  enabled: boolean
+  /** note-processor embeds through a server, so there is nothing to download. */
+  external: boolean
+}
+export const embeddingModel = () => invoke<EmbeddingModelStatus>('embedding_model')
+export const downloadEmbeddingModel = () => invoke<EmbeddingModelStatus>('download_embedding_model')
+export const cancelModelDownload = (which: 'embedding' | 'reranker') => invoke<void>('cancel_model_download', { which })
 /** Hand np a ranking model somebody downloaded themselves; np checks it against the pinned digest. */
 export const installReranker = (path: string) => invoke<RerankerStatus>('install_reranker', { path })
 export const setRerankTopN = (n: number) => completed(invoke<void>('set_rerank_top_n', { n }))

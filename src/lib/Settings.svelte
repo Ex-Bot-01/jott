@@ -9,7 +9,8 @@
   import { cardClipboard, panelLines, type ConsentFacts } from './consentHelp'
   import { meaningsNotice } from './searchState'
   import { manualSteps, rerankerSummary, topNAccepted, topNValue } from './rerankStatus'
-  import type { RerankerStatus } from './ipc'
+  import { embeddingRow, rerankerRow, type ModelRow } from './models'
+  import type { EmbeddingModelStatus, RerankerStatus } from './ipc'
   import type { HistoryStatus } from './ipc'
   import type { HistoryAction } from './history'
   import HistorySection from './HistorySection.svelte'
@@ -24,6 +25,9 @@
     rerank,
     reranker = null,
     rerankerInstalling = false,
+    embedding = null,
+    ondownload = () => {},
+    oncancel = () => {},
     vectors,
     cardFacts,
     /** True while the read that fills `cardFacts` is in flight. Without it, "no lines yet" cannot be told apart from
@@ -34,7 +38,6 @@
     onmode,
     onprefix,
     onrerank,
-    onrerankretry,
     onrerankinstall,
     ontopn,
     onconsent,
@@ -56,6 +59,11 @@
     /** The ranking model's standing for this folder; `null` until asked. */
     reranker?: RerankerStatus | null
     rerankerInstalling?: boolean
+    /** The embedding model's standing for this folder; `null` until asked. */
+    embedding?: EmbeddingModelStatus | null
+    /** Settings → Models' buttons. Downloads start here and nowhere else. */
+    ondownload?: (which: 'embedding' | 'reranker') => void
+    oncancel?: (which: 'embedding' | 'reranker') => void
     /** What np said about vectors in the last search: `null` when nobody has searched yet, which is not the same as
      *  "no vectors" and must not be shown as such. */
     vectors: boolean | null
@@ -66,7 +74,6 @@
     onmode: (mode: SearchMode) => void
     onprefix: (on: boolean) => void
     onrerank: (on: boolean) => void
-    onrerankretry: () => void
     onrerankinstall: () => void
     ontopn: (n: number) => void
     onconsent: (granted: boolean) => void
@@ -86,7 +93,8 @@
 
   const SECTIONS = [
     { id: 'search', label: 'Search' },
-    { id: 'ranking', label: 'Ranking model' },
+    { id: 'models', label: 'Models' },
+    { id: 'ranking', label: 'Reranking' },
     { id: 'embeddings', label: 'Embeddings' },
     { id: 'chat', label: 'Chat' },
     { id: 'versions', label: 'Versions' },
@@ -126,6 +134,16 @@
   const notice = $derived(meaningsNotice(vectors))
   const embeddingsLines = $derived(cardFacts ? panelLines(cardFacts) : [])
   const rerankSummary = $derived(rerankerSummary(reranker, rerank, rerankerInstalling))
+  const modelRows = $derived<ModelRow[]>([embeddingRow(embedding), rerankerRow(reranker, rerankerInstalling)])
+  const ACTION_WORDS: Record<'download' | 'cancel' | 'retry', string> = {
+    download: 'Download',
+    cancel: 'Cancel',
+    retry: 'Try again',
+  }
+  function act(row: ModelRow) {
+    if (row.action === 'cancel') oncancel(row.which)
+    else if (row.action !== null) ondownload(row.which)
+  }
   // The field holds what is typed; np's value is only written when it is one np accepts.
   let topNDraft = $state<number | null>(null)
   const topNShown = $derived(topNDraft ?? topNValue(reranker))
@@ -196,6 +214,58 @@
     </label>
   </fieldset>
 
+  <fieldset data-testid="settings-models" data-section="models">
+    <legend>Models</legend>
+    <p class="quiet">
+      Both run on this computer, and neither is downloaded until you press its button. Each is stored with this folder’s
+      index by note-processor.
+    </p>
+    {#each modelRows as row (row.which)}
+      <div class="model" data-testid="model-{row.which}" data-ready={row.ready}>
+        <div class="model-head">
+          <b>{row.title}</b>
+          {#if row.action !== null}
+            <button
+              type="button"
+              class:primary={row.action === 'download' && row.which === 'embedding'}
+              data-testid="model-{row.which}-{row.action}"
+              onclick={() => act(row)}>{ACTION_WORDS[row.action]}</button
+            >
+          {/if}
+        </div>
+        <p class="quiet">{row.role}</p>
+        <p data-testid="model-{row.which}-state">{row.state}</p>
+        {#if row.progress}
+          {#if row.progress.total}
+            <progress value={row.progress.done} max={row.progress.total}></progress>
+          {:else}
+            <progress></progress>
+          {/if}
+        {/if}
+      </div>
+    {/each}
+    {#if reranker && reranker.supported && reranker.present !== true && reranker.busy === null}
+      <details class="advanced" open={reranker.error !== null}>
+        <summary>Download the ranking model with your browser instead</summary>
+        <!-- The by-hand path, for when note-processor cannot fetch the file itself (a proxy that inspects TLS is the
+             case measured so far). np checks the chosen file against its pinned digest before it accepts it. -->
+        <ol class="lines" data-testid="rerank-manual">
+          {#each manualSteps(reranker) as step}<li>{step}</li>{/each}
+        </ol>
+        <input class="url" readonly value={reranker.manual.url} aria-label="Download address" onfocus={(e) => e.currentTarget.select()} />
+        <p class="quiet digest">SHA-256 {reranker.manual.sha256}</p>
+        <div class="buttons">
+          <button type="button" data-testid="rerank-open-url" onclick={() => void openUrl(reranker.manual.url).catch(() => {})}>
+            Open the download in the browser
+          </button>
+          <button type="button" data-testid="rerank-install" disabled={rerankerInstalling} onclick={onrerankinstall}>
+            Choose the downloaded file…
+          </button>
+        </div>
+      </details>
+    {/if}
+  </fieldset>
+
   <fieldset data-testid="settings-rerank" data-section="ranking">
     <legend>Reranking</legend>
     <label class="prefix">
@@ -206,28 +276,9 @@
       </span>
     </label>
     <p class="quiet" data-testid="rerank-status">{rerankSummary.line}</p>
-    {#if rerankSummary.manual && reranker}
-      <!-- The by-hand path, for when note-processor cannot fetch the file itself (a proxy that inspects TLS is the case
-           measured so far). np checks the chosen file against its pinned digest before it accepts it. -->
-      <ol class="lines" data-testid="rerank-manual">
-        {#each manualSteps(reranker) as step}<li>{step}</li>{/each}
-      </ol>
-      <input class="url" readonly value={reranker.manual.url} aria-label="Download address" onfocus={(e) => e.currentTarget.select()} />
-      <p class="quiet digest">SHA-256 {reranker.manual.sha256}</p>
-    {/if}
     {#if rerankSummary.manual || rerankSummary.retry}
       <div class="buttons">
-        {#if rerankSummary.retry}
-          <button type="button" data-testid="rerank-retry" onclick={onrerankretry}>Try the download again</button>
-        {/if}
-        {#if rerankSummary.manual && reranker}
-          <button type="button" data-testid="rerank-open-url" onclick={() => void openUrl(reranker.manual.url).catch(() => {})}>
-            Open the download in the browser
-          </button>
-          <button type="button" data-testid="rerank-install" disabled={rerankerInstalling} onclick={onrerankinstall}>
-            Choose the downloaded file…
-          </button>
-        {/if}
+        <button type="button" data-testid="rerank-to-models" onclick={() => show('models')}>Go to Models</button>
       </div>
     {/if}
     <details class="advanced">
@@ -284,15 +335,7 @@
       <button type="button" data-testid="copy-embeddings" onclick={() => void copyEmbeddings()}>
         {copied ? 'Copied' : 'Copy these settings'}
       </button>
-      <button
-        type="button"
-        data-testid="embeddings-allow"
-        disabled={consentBusy}
-        onclick={() => onconsent(true)}
-        title="Asks note-processor to record its engine and model, then starts fetching straight away. The size is note-processor’s to quote; Jott does not guess it."
-      >
-        Allow the download
-      </button>
+      <button type="button" data-testid="embeddings-to-models" onclick={() => show('models')}>Download in Models</button>
       <button
         type="button"
         data-testid="embeddings-revoke"
@@ -450,6 +493,23 @@
     margin-top: 0.5rem;
   }
 
+  .model {
+    padding: 10px 0;
+    border-top: 1px solid var(--line);
+  }
+  .model p {
+    margin: 4px 0 0;
+  }
+  .model-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+  }
+  .model progress {
+    width: 100%;
+    margin-top: 6px;
+  }
   .quiet {
     font-size: 0.86rem;
     margin: 0.2rem 0 0.4rem;

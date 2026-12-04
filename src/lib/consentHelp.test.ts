@@ -35,7 +35,7 @@ describe('the card after a consent answer', () => {
     expect(card).toContain('You allowed downloads')
 
     const notYet = cardSentences({ help: help({ autoFetch: false }), refusal: null }).join(' ')
-    expect(notYet).toContain('Allow the download')
+    expect(notYet).toContain('Download it in Settings → Models')
   })
 
   it('quotes np’s refusal byte for byte, in its own sentence', () => {
@@ -65,13 +65,13 @@ describe('the card after a consent answer', () => {
   })
 
   it('never implies a yes that nobody gave, and never implies a no that somebody did', () => {
-    // A fresh np downloads by default; Jott writes `false` until asked. So "nothing has been allowed yet" is true of
-    // both an unanswered question and a declined one — and false of an allowed one, which gets its own sentence.
+    // An unanswered question and a declined one both read as "not downloaded yet", with the way to download it; an
+    // allowed one gets its own sentence.
     const off = cardSentences({ help: help({ autoFetch: false }), refusal: null }).join(' ')
-    expect(off).toContain('nothing has been allowed to download yet')
+    expect(off).toContain('the embedding model is not downloaded yet')
     const allowed = cardSentences({ help: help({ gap: 'providerMissing', autoFetch: true }), refusal: null }).join(' ')
     expect(allowed).toContain('You allowed downloads')
-    expect(allowed).not.toContain('nothing has been allowed')
+    expect(allowed).not.toContain('not downloaded yet')
     // The key name is still available, in the panel.
     expect(panelLines({ help: help({ autoFetch: false }), refusal: null }).join(' ')).toContain('models.auto_fetch = false')
   })
@@ -105,7 +105,7 @@ describe('the card after a consent answer', () => {
     // an issue link and no way to allow anything. Now the sentence names *Allow the download* and the card carries
     // exactly that button (`App.svelte`), so a reader is never sent to a control that is not there.
     const text = cardSentences({ help: help({ autoFetch: false }), refusal: null }).join(' ')
-    expect(text).toContain('Allow the download')
+    expect(text).toContain('Download it in Settings → Models')
     expect(text).not.toContain('Say the word above')
   })
 
@@ -271,7 +271,7 @@ describe('what the settings panel says about embeddings', () => {
     const missing = { help: help({ gap: 'providerMissing', autoFetch: false }), refusal: null }
     const card = cardSentences(missing).join(' ')
     const panel = panelLines(missing).join(' ')
-    expect(card).toContain('Allow the download')
+    expect(card).toContain('Download it in Settings → Models')
     expect(card).not.toContain('auto_fetch')
     expect(panel).toContain('models.auto_fetch')
     expect(panel).toContain('note-processor has no embedding engine turned on yet')

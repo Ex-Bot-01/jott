@@ -261,10 +261,10 @@ pub fn answer_without_np(config: Option<&Path>, granted: bool, sentence: String)
 /// (`embeddings.disable`), and Jott writes the one key that is actually its business — `[models] auto_fetch`, the
 /// guardrail against an unasked-for download (§11).
 ///
-/// The order matters on a **yes**: np first, then our key. `auto_fetch = true` next to a provider that cannot fetch
-/// is a promise nobody can keep, and if np refuses we leave the guardrail exactly where it was. On a **no** the order
-/// flips in effect — our `false` is written even when np refuses to revoke, because the guardrail is the part that
-/// protects the person's bandwidth and it is the one thing Jott may guarantee.
+/// Our key is `false` on both answers: models arrive only from the Download buttons in Settings → Models, which run
+/// `np models fetch` themselves, so np never needs leave to fetch during an embed. On a **yes** np goes first and a
+/// refusal leaves the key where it was; on a **no** our `false` is written even when np refuses to revoke, because
+/// the guardrail is the part that protects the person's bandwidth and it is the one thing Jott may guarantee.
 ///
 /// Jott never writes `embeddings.provider` or `embeddings.model`. That was the whole point of note-processor#7.
 pub async fn answer_consent(
@@ -286,7 +286,7 @@ pub async fn answer_consent(
     } else {
         match config {
             None => AutoFetch::NoConfigPath,
-            Some(path) => match set_auto_fetch(path, granted) {
+            Some(path) => match set_auto_fetch(path, false) {
                 Ok(()) => AutoFetch::Written,
                 Err(why) => AutoFetch::Failed { sentence: why.to_string() },
             },

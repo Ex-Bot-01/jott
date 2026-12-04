@@ -575,6 +575,8 @@ pub struct VaultSession {
     stop: Arc<std::sync::atomic::AtomicBool>,
     /// The ranking model's download or install, when Jott started one for this vault. One at a time.
     reranker_job: Arc<Mutex<RerankerJob>>,
+    /// The embedding model's download, when the person started one from Settings → Models.
+    embedding_job: Arc<Mutex<RerankerJob>>,
     /// Versions and sync. Idle — no git run at all — until history is turned on or the Settings panel asks.
     history: Arc<History>,
     history_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
@@ -695,6 +697,7 @@ impl VaultSession {
             watch_task: Mutex::new(None),
             stop: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             reranker_job: Arc::new(Mutex::new(RerankerJob::default())),
+            embedding_job: Arc::new(Mutex::new(RerankerJob::default())),
             history: Arc::new(History::new(&crate::vault::store::to_abs(vault), &data)),
             history_task: Mutex::new(None),
         });
@@ -1571,6 +1574,132 @@ impl VaultSession {
         Ok(())
     }
 
+    /// The embedding model as Settings → Models shows it: which model, whether its bytes are here, a download in
+    /// progress, and whether embeddings are switched on for this folder. Asks np even when embeddings are off,
+    /// because "downloaded but not switched on yet" is exactly the state a download button leaves behind.
+    pub async fn embedding_model(&self) -> EmbeddingModelStatus {
+        let model_id = self
+            .embeddings_help()
+            .model_id
+            .unwrap_or_else(|| crate::ingest::consent::builtin_default_model().id.to_string());
+        let provider = self.np_config.as_deref().and_then(crate::ingest::consent::embedding_provider_named);
+        let configured = provider.as_deref().is_some_and(|p| !p.eq_ignore_ascii_case("none"));
+        let external = provider.as_deref() == Some("openai-compatible");
+        let (busy, error) = {
+            let job = guarded(&self.embedding_job);
+            (job.busy.map(str::to_string), job.error.clone())
+        };
+        let mut status = EmbeddingModelStatus {
+            bytes_total: crate::ingest::consent::builtin_default_model().bytes.filter(|_| {
+                model_id == crate::ingest::consent::builtin_default_model().id
+            }),
+            model_id,
+            present: None,
+            downloading: None,
+            busy,
+            error,
+            enabled: self.queue.consent() == Consent::Granted && configured,
+            external,
+        };
+        if external {
+            return status;
+        }
+        let started = std::time::Instant::now();
+        match self.pool.models_list(&self.vault).await {
+            Ok(listing) => {
+                status.present = Some(listing.artifact_present(&status.model_id));
+                status.bytes_total = listing.price_of(&status.model_id).or(status.bytes_total);
+                status.downloading = listing.download().filter(|f| f.id == status.model_id).map(|f| Downloading {
+                    model_id: f.id,
+                    bytes_done: f.bytes_done,
+                    bytes_total: f.bytes_total,
+                });
+            }
+            Err(fault) => self.record_fault("models.list", started.elapsed(), fault.code, &fault.message),
+        }
+        status
+    }
+
+    /// Settings → Models' Download button for the embedding model. Starts `np models fetch` and answers at once; the
+    /// window follows the download through [`Self::embedding_model`] and switches embeddings on when it lands.
+    pub async fn download_embedding_model(self: &Arc<Self>) -> EmbeddingModelStatus {
+        let status = self.embedding_model().await;
+        if status.external || status.busy.is_some() || status.present == Some(true) {
+            return status;
+        }
+        let discard = self.embedding_interrupted_flag().exists();
+        if status.downloading.is_some() && !discard {
+            return status;
+        }
+        {
+            let mut job = guarded(&self.embedding_job);
+            if job.busy.is_some() {
+                return status;
+            }
+            job.busy = Some("fetching");
+            job.error = None;
+            self.local(LocalRecord::new("embedding-fetch").with_detail("started from Settings"));
+            let np = self.pool.binary().to_path_buf();
+            let vault = self.vault.clone();
+            let flag = self.embedding_interrupted_flag();
+            let slot = self.embedding_job.clone();
+            let session = Arc::downgrade(self);
+            let id = status.model_id.clone();
+            job.task = Some(tokio::spawn(async move {
+                let started = std::time::Instant::now();
+                let outcome = crate::np::rerank::fetch_embedding(&np, &vault, &id, discard).await;
+                let _ = std::fs::remove_file(&flag);
+                {
+                    let mut job = guarded(&slot);
+                    job.busy = None;
+                    job.task = None;
+                    job.error = outcome.clone().err();
+                }
+                if let Some(session) = session.upgrade() {
+                    let detail = match &outcome {
+                        Ok(()) => format!("finished in {} s", started.elapsed().as_secs()),
+                        Err(_) => "failed".to_string(),
+                    };
+                    session.local_record(LocalRecord::new("embedding-fetch").with_detail(detail), outcome.err());
+                }
+            }));
+        }
+        self.embedding_model().await
+    }
+
+    /// Settings → Models' Cancel button: stop whichever download Jott started for `which` (`embedding` or `reranker`).
+    pub fn cancel_model_download(&self, which: &str) {
+        match which {
+            "embedding" => self.stop_embedding_job(),
+            "reranker" => self.stop_reranker_job(),
+            _ => {}
+        }
+    }
+
+    fn embedding_interrupted_flag(&self) -> PathBuf {
+        self.data
+            .join("state")
+            .join(crate::vault::stamps::workspace_key(&self.vault))
+            .join("embedding-fetch-interrupted")
+    }
+
+    fn stop_embedding_job(&self) {
+        let mut job = guarded(&self.embedding_job);
+        let Some(task) = job.task.take() else { return };
+        job.busy = None;
+        drop(job);
+        if task.is_finished() {
+            return;
+        }
+        task.abort();
+        let flag = self.embedding_interrupted_flag();
+        if let Some(parent) = flag.parent() {
+            let _ = crate::app_paths::create_private_dir_all(parent);
+        }
+        let _ = std::fs::write(&flag, b"");
+        self.local(LocalRecord::new("embedding-fetch").with_detail("stopped; starts from the beginning next time"));
+    }
+
     /// Where Jott notes that it stopped its own reranker download, so the next open can discard np's stale marker.
     fn reranker_interrupted_flag(&self) -> PathBuf {
         self.data
@@ -1668,6 +1797,7 @@ impl VaultSession {
     pub async fn close(&self) {
         self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
         self.stop_reranker_job();
+        self.stop_embedding_job();
         if let Some(task) = guarded(&self.watch_task).take() {
             task.abort();
         }
@@ -2218,6 +2348,7 @@ impl Drop for VaultSession {
         // way this one did the first time.
         self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
         self.stop_reranker_job();
+        self.stop_embedding_job();
         if let Some(task) = guarded(&self.watch_task).take() {
             task.abort();
         }
@@ -2496,6 +2627,27 @@ fn hold_np_fetching_until_asked(consent: Consent, np_config: Option<&std::path::
 /// next one is worth delivering. `Closed` — the session dropped — is the only real end.
 pub fn bridge_stays(error: &tokio::sync::broadcast::error::RecvError) -> bool {
     matches!(error, tokio::sync::broadcast::error::RecvError::Lagged(_))
+}
+
+/// Settings → Models' embedding row.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct EmbeddingModelStatus {
+    pub model_id: String,
+    /// The bytes are on disk. `None`: np was not asked or did not answer.
+    pub present: Option<bool>,
+    /// The download's size as np prices it, else this build's pin.
+    pub bytes_total: Option<u64>,
+    /// np's fetch marker for this model, when one exists.
+    pub downloading: Option<Downloading>,
+    /// `fetching` while the download Jott started runs.
+    pub busy: Option<String>,
+    /// The last download that failed, in np's words.
+    pub error: Option<String>,
+    /// Embeddings are switched on for this folder.
+    pub enabled: bool,
+    /// np embeds through a server rather than a local model, so there is nothing to download.
+    pub external: bool,
 }
 
 /// One download in flight, as np's fetch marker described it. Bytes only — no speed, no finish time: an estimate
