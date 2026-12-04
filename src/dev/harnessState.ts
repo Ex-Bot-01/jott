@@ -44,6 +44,14 @@ export function fixtureVault(): File[] {
   return [
     { rel: 'INDEX.md', kind: 'Generated', size: 4120, mtimeMs: now() - 60_000, state: null, text: '# Index\n\nnp publishes this; Jott shows it read-only.', diskText: '', diskMtime: now() - 60_000, readonly: true },
     note('kestrel.md', '# Kestrel notes\n\nThe **kestrel** sat on the gatepost, hunting. Grandmother called it a stormcock.\n\nSee [field log](field-log/2026-11-14.md).\n'),
+    // Long enough to need scrolling at any window size, so the editor's scrolling can be tried on a note opened from
+    // disk rather than one typed into.
+    note(
+      'migration.md',
+      '# Migration diary\n\n' +
+        Array.from({ length: 120 }, (_, i) => `- Day ${i + 1}: swallows over the reservoir, ${(i * 7) % 40} counted before nine.`).join('\n') +
+        '\n\nThe end of the diary.\n',
+    ),
     note('stormcock.md', '# Stormcock\n\nOld name for the merlin or the kestrel, depending on the county.\n', 'Embedded'),
     { rel: 'field-log', kind: 'Folder', size: 0, mtimeMs: now() - DAY, state: null, text: '', diskText: '', diskMtime: now() - DAY },
     note('field-log/2026-11-14.md', '# Field log — 14 November\n\nWind from the east. Two buzzards over the plantation.\n\nMentioned *grandma* in passing; the stormcock again at 16:40.\n'),

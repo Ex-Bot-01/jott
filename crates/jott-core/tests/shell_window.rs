@@ -65,6 +65,28 @@ fn the_config_names_no_window_so_nothing_appears_before_geometry_is_restored() {
 }
 
 #[test]
+fn the_editors_own_styles_are_allowed_in_the_shipped_window() {
+    // CodeMirror writes its base styles (among them `overflow: auto` on its scroller) into the page at runtime. Tauri
+    // adds a nonce to every directive it serves, and a nonce makes the browser ignore `'unsafe-inline'`, so in the
+    // installed app those styles were blocked: the scroller grew to the note's full height and a long note could not
+    // be scrolled. The dev server applies no policy, so nothing but the installed build showed it.
+    let config: serde_json::Value = serde_json::from_str(&read("apps/shell/tauri.conf.json"))
+        .expect("tauri.conf.json parses");
+    let security = &config["app"]["security"];
+    let csp = security["csp"].as_str().expect("the shipped window names a policy");
+    assert!(csp.contains("style-src 'self' 'unsafe-inline'"), "inline styles are what CodeMirror needs: {csp}");
+    let untouched: Vec<&str> = security["dangerousDisableAssetCspModification"]
+        .as_array()
+        .map(|list| list.iter().filter_map(|v| v.as_str()).collect())
+        .unwrap_or_default();
+    assert!(
+        untouched.contains(&"style-src"),
+        "Tauri must leave `style-src` without a nonce, or `'unsafe-inline'` stops counting and long notes stop scrolling"
+    );
+    assert!(!untouched.contains(&"script-src"), "scripts keep their nonce; only styles are exempt");
+}
+
+#[test]
 fn the_shell_builds_the_window_hidden_painted_and_then_shows_it() {
     let main = read("apps/shell/src/main.rs");
 
