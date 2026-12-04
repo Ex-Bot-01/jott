@@ -10,7 +10,7 @@
 //! the request that was in flight when the child died still fails, and only then does the pool
 //! open another. What it must never do is keep answering searches from a corpse.
 
-use super::client::NpClient;
+use super::client::{NpClient, NpEnv};
 use super::handshake::NpInfo;
 use super::methods;
 use super::outcomes::{EmbedOutcome, Mode, ScanOutcome, SearchAnswer, ModelListing};
@@ -72,6 +72,8 @@ pub struct NpPool {
     /// Set by `close`. The pool is shared between tasks, so a save that lands after shutdown
     /// must be refused rather than spawning one last child the app is no longer waiting on.
     closed: std::sync::atomic::AtomicBool,
+    /// What every child this pool starts is told about an embedding server.
+    env: std::sync::Mutex<NpEnv>,
 }
 
 impl NpPool {
@@ -92,6 +94,7 @@ impl NpPool {
             notes,
             observer: std::sync::Mutex::new(None),
             closed: std::sync::atomic::AtomicBool::new(false),
+            env: std::sync::Mutex::new(NpEnv::default()),
         }
     }
 
@@ -114,6 +117,37 @@ impl NpPool {
 
     pub fn info(&self) -> &NpInfo {
         &self.info
+    }
+
+    /// Tell children about an embedding server, or stop telling them. A child keeps the environment it was started
+    /// with, so the ones already running are asked to end and the next request starts fresh ones. Answers whether
+    /// anything changed.
+    pub async fn set_env(&self, env: NpEnv) -> bool {
+        {
+            let mut current = crate::sync::guarded(&self.env);
+            if *current == env {
+                return false;
+            }
+            *current = env;
+        }
+        for which in [Connection::Writer, Connection::Reader] {
+            let slot = match which {
+                Connection::Writer => &self.writer,
+                Connection::Reader => &self.reader,
+            };
+            if let Some(old) = slot.0.lock().await.take() {
+                self.note_connection(which, ConnectionEvent::Closed);
+                tokio::spawn(async move {
+                    let _ = old.shutdown_within(Duration::from_secs(5)).await;
+                });
+            }
+        }
+        true
+    }
+
+    /// Whether children are being told about an embedding server.
+    pub fn embeds_remotely(&self) -> bool {
+        crate::sync::guarded(&self.env).embed_base_url.is_some()
     }
 
     /// The connection `scan` and `embed` belong to.
@@ -266,7 +300,8 @@ impl NpPool {
     /// what a new connection needs for itself is the per-connection `notifications` flag (§5).
     /// No workspace is named: every method that works names its own (§18.6).
     async fn open(&self, which: Connection) -> Result<Arc<NpClient>, NpError> {
-        let client = match NpClient::spawn(&self.np).await {
+        let env = crate::sync::guarded(&self.env).clone();
+        let client = match NpClient::spawn_with(&self.np, &env).await {
             Ok(client) => Arc::new(client),
             Err(fault) => {
                 // Only "we could not even ask" is a connection event: an np that answers with a JSON-RPC fault

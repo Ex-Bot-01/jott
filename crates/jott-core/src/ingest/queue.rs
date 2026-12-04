@@ -76,6 +76,19 @@ impl StateReason {
     }
 }
 
+/// Whether np embeds with an embedding server for this folder (np 0.10.0's `openai-compatible` provider).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum RemoteGate {
+    /// np embeds on this computer; the download consent decides, as it always did.
+    #[default]
+    Local,
+    /// np embeds with a server, and this folder was allowed to send it note text.
+    Allowed,
+    /// np embeds with a server, and this folder was not allowed, or Jott has no server set up (`host: None`).
+    /// Nothing is embedded; the notes stay searchable by their words.
+    Held { host: Option<String>, place: Option<crate::chat::Place> },
+}
+
 /// What the queue tells the window. The shell emits these as `ingest://event` (Task 10).
 ///
 /// Variant and field names are `camelCase` for the webview; the reports inside `Indexed` and `Embedded`
@@ -109,6 +122,9 @@ pub enum IngestEvent {
     /// against `main.rs`'s `model_json`) — and Jott does not invent a download size to make a dialog
     /// look complete (§4).
     NeedsConsent { #[serde(rename = "modelId")] model_id: Option<String>, bytes: Option<u64>, #[serde(rename = "dataDir")] data_dir: PathBuf },
+    /// Notes are owed embedding, np embeds with a server, and this folder has not been allowed to send it note text.
+    /// `host` is `None` when np's config names a server and Jott has none set up.
+    NeedsServerConsent { host: Option<String>, place: Option<crate::chat::Place> },
     /// A refusal, in np's words where np sent words. When it sent only a state token
     /// (`artifact-absent`), that token is the message: np's word, not ours (§18.5).
     Refused { message: String },
@@ -126,7 +142,8 @@ enum Msg {
     /// note deleted in the window went on answering searches. np marks a gone path stale and never deletes
     /// it (`scan.rs:161`), so the only thing that retires it is a walk of the folder.
     Rescan,
-    /// The user answered the consent prompt while work was held at the gate.
+    /// The user answered the consent prompt while work was held at the gate. Also sent when the embedding server's
+    /// gate moved, which can release the same held work.
     ConsentChanged,
     Drain(oneshot::Sender<()>),
     /// "Is there still a download to talk about?" — asked by the window when it wants to offer embeddings
@@ -173,6 +190,8 @@ impl Default for Options {
 struct Shared {
     options: Mutex<Options>,
     consent: Mutex<Consent>,
+    /// Whether np embeds with an embedding server, and whether this folder may send it note text.
+    remote: Mutex<RemoteGate>,
     /// Where to write a line about each np request (Task 11). `None` until the shell says where, and a
     /// journal that has given up writing is treated the same way as `None`.
     journal: Mutex<Option<Arc<Journal>>>,
@@ -190,6 +209,7 @@ impl Default for Shared {
         Self {
             options: Mutex::new(Options::default()),
             consent: Mutex::new(Consent::Undecided),
+            remote: Mutex::new(RemoteGate::Local),
             trace: Mutex::new(None),
             journal: Mutex::new(None),
             closing: AtomicBool::new(false),
@@ -329,7 +349,23 @@ impl IngestQueue {
         *guarded(&self.shared.consent)
     }
 
-    /// Whether there is still a download to talk about, for a window that wants to ask again after an
+    /// Whether np embeds with an embedding server here, and whether this folder may send it note text. The session
+    /// decides; the queue only obeys, so a pass never asks a server nobody allowed.
+    pub fn set_remote(&self, gate: RemoteGate) {
+        let changed = {
+            let mut current = guarded(&self.shared.remote);
+            let changed = *current != gate;
+            *current = gate;
+            changed
+        };
+        if changed {
+            let _ = self.tx.send(Msg::ConsentChanged);
+        }
+    }
+
+    pub fn remote(&self) -> RemoteGate {
+        guarded(&self.shared.remote).clone()
+    }
     /// earlier no. `None` means nothing to offer: the decision is yes (np will fetch when it embeds), or
     /// the bytes are already on disk and embedding is merely owed work, not a question.
     ///
@@ -401,6 +437,8 @@ struct State {
     /// eighth deletion in a row wants the same walk as the first, and coalescing is free.
     rescan: bool,
     consent_asked: bool,
+    /// The embedding server's question was put for this folder in this session.
+    server_asked: bool,
     /// Why work last went back, while it is still waiting. Cleared when the retry fires.
     last_reason: Option<StateReason>,
     /// The last progress line the diagnostics drawer was told about, so a fetch's thousand notifications become
@@ -505,7 +543,10 @@ impl Worker {
                     }
                     Some(Msg::Offer(tx)) => {
                         let np_config = guarded(&self.shared.options).np_config.clone();
+                        let remote = guarded(&self.shared.remote).clone();
                         let offer = match self.consent() {
+                            // An embedding server downloads nothing, so there is no download to offer.
+                            _ if remote != RemoteGate::Local => None,
                             // Yes was answered: np fetches when it embeds, so there is nothing left to offer.
                             Consent::Granted => None,
                             Consent::Undecided | Consent::Declined => match self.gate(&np_config).await {
@@ -521,9 +562,15 @@ impl Worker {
                     }
                     Some(Msg::ConsentChanged) => {
                         let consent = self.consent();
-                        if consent == Consent::Granted && !self.state.held_for_consent.is_empty() {
+                        let remote = guarded(&self.shared.remote).clone();
+                        let may_embed = match remote {
+                            RemoteGate::Local => consent == Consent::Granted,
+                            RemoteGate::Allowed => true,
+                            RemoteGate::Held { .. } => false,
+                        };
+                        if may_embed && !self.state.held_for_consent.is_empty() {
                             self.embed_held().await;
-                        } else if consent == Consent::Declined {
+                        } else if remote == RemoteGate::Local && consent == Consent::Declined {
                             // Their notes stay indexed and unembedded: that is what "not now" means, and
                             // the stamps already say so.
                             self.state.held_for_consent.clear();
@@ -758,22 +805,27 @@ impl Worker {
         }
 
         // ---- embed, if it may.
+        let remote = guarded(&self.shared.remote).clone();
+        match remote {
+            RemoteGate::Local => {}
+            // The server holds no model on this computer, so the download consent has nothing to decide.
+            RemoteGate::Allowed => {
+                self.embed(&owed).await;
+                return;
+            }
+            RemoteGate::Held { host, place } => {
+                self.hold(owed);
+                if !self.state.server_asked {
+                    self.state.server_asked = true;
+                    self.emit(IngestEvent::NeedsServerConsent { host, place });
+                }
+                return;
+            }
+        }
         match self.consent() {
             Consent::Undecided => match self.gate(&np_config).await {
                 Gate::Blocked { model_id, bytes } => {
-                    // Added, not assigned: two saves that both stop at the gate are two batches of work,
-                    // and replacing the first would leave those notes `Indexed` with nothing left to
-                    // requeue them — the queue would consider them done (§11: owed work waits, it does not
-                    // disappear).
-                    for item in owed {
-                        // The newest hash wins. Held twice and then granted means np embedded what is on
-                        // disk *now*; stamping the older bytes would leave the note answering `Indexed`
-                        // for its own current content, and the tree would say "waiting to embed" forever.
-                        match self.state.held_for_consent.iter_mut().find(|held| held.0 == item.0) {
-                            Some(held) => *held = item,
-                            None => self.state.held_for_consent.push(item),
-                        }
-                    }
+                    self.hold(owed);
                     if !self.state.consent_asked {
                         // Once per vault per session (§11), not once per save.
                         self.state.consent_asked = true;
@@ -839,6 +891,21 @@ impl Worker {
     async fn embed_held(&mut self) {
         let held = std::mem::take(&mut self.state.held_for_consent);
         self.embed(&held).await;
+    }
+
+    /// Park owed work until somebody answers.
+    ///
+    /// Added, not assigned: two saves that both stop at the gate are two batches of work, and replacing the first
+    /// would leave those notes `Indexed` with nothing left to requeue them — the queue would consider them done (§11:
+    /// owed work waits, it does not disappear). The newest hash wins: held twice and then granted means np embedded
+    /// what is on disk *now*, and stamping the older bytes would leave the note reading "waiting to embed" forever.
+    fn hold(&mut self, owed: Vec<(String, String)>) {
+        for item in owed {
+            match self.state.held_for_consent.iter_mut().find(|held| held.0 == item.0) {
+                Some(held) => *held = item,
+                None => self.state.held_for_consent.push(item),
+            }
+        }
     }
 
     /// A state that stopped the pass requeues the same work and waits (§11). The event names the

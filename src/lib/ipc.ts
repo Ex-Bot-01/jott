@@ -133,6 +133,9 @@ export type IngestEvent =
   | { embedded: EmbedReport }
   | { behind: { reason: StateReason; retryInMs: number } }
   | { needsConsent: { modelId: string | null; bytes: number | null; dataDir: string } }
+  /** np embeds with a server and this folder has not been allowed to send it note text. `host` is null when np's
+      settings name a server and Jott has none set up. */
+  | { needsServerConsent: { host: string | null; place: Place | null } }
   | { refused: { message: string } }
   | { disabled: { key: string | null; modelId: string | null; hint: string | null } }
 
@@ -652,6 +655,10 @@ export interface ChatFailure {
     | 'refused'
     | 'malformed'
     | 'cut'
+    | 'badWidth'
+    | 'badModel'
+    | 'notReady'
+    | 'np'
   message: string
   /** For `consentNeeded`: the servers this folder has not allowed yet. */
   hosts?: HostAsk[]
@@ -677,6 +684,44 @@ export const chatSetToken = (slot: TokenSlot, token: string | null) => invoke<Ch
 export const chatTest = (slot: TokenSlot, base: string, model: string, token: string | null) =>
   invoke<string[]>('chat_test', { slot, base, model, token })
 export const chatAllow = (hosts: string[]) => completed(invoke<void>('chat_allow', { hosts }))
+
+// ---- the embedding server (`crates/jott-core/src/embed_server.rs`, `EmbedServerView` in `ipc.rs`) ----
+
+export interface EmbedServerSettings {
+  baseUrl: string
+  model: string
+  /** The width of the server's vectors. np needs it, and it is part of the vectors' identity. */
+  dim: number | null
+  prefixDoc: string
+  prefixQuery: string
+}
+
+export interface EmbedServerView {
+  settings: EmbedServerSettings
+  /** Whether a token is saved. The token itself never reaches the window. */
+  tokenSaved: boolean
+  /** An address, a model and a width are set. */
+  ready: boolean
+  host: string | null
+  place: Place | null
+  secretError: string | null
+  /** np's settings name the server as where vectors come from. */
+  inUse: boolean
+  /** The open folder may send note text to the server's host. */
+  allowedHere: boolean
+  /** This np can take vectors from a server (0.10.0 or newer). */
+  npSupports: boolean
+}
+
+export const embedServerStatus = () => invoke<EmbedServerView>('embed_server_status')
+export const embedServerSave = (settings: EmbedServerSettings) => invoke<EmbedServerView>('embed_server_save', { settings })
+/** `null` or blank removes the saved token. */
+export const embedServerSetToken = (token: string | null) => invoke<EmbedServerView>('embed_server_set_token', { token })
+/** Embeds the fixed word `test`; answers the width of the server's vectors. `token: null` uses the saved one. */
+export const embedServerTest = (base: string, model: string, token: string | null) =>
+  invoke<number>('embed_server_test', { base, model, token })
+export const embedServerUse = (on: boolean) => invoke<EmbedServerView>('embed_server_use', { on })
+export const embedServerAllow = () => invoke<EmbedServerView>('embed_server_allow')
 /** The person's clock, so the model's `current_time` and the dates the tools print are the ones on their wall. */
 export interface LocalClock {
   offsetMinutes: number

@@ -26,6 +26,7 @@ import type {
   TodayOutcome,
   ChatStatus,
   ChatTurn,
+  EmbedServerView,
 } from '../lib/ipc'
 import { localDay } from '../lib/today'
 import { bus, fixtureVault, listing, scenarioFrom, vault, type Scenario } from './harnessState'
@@ -413,6 +414,21 @@ const fakeChat = {
   stop: null as (() => void) | null,
 }
 
+/** The embedding server row, faked: nothing set up, on an np that could use one. */
+const fakeServer = {
+  view: {
+    settings: { baseUrl: '', model: '', dim: null, prefixDoc: '', prefixQuery: '' },
+    tokenSaved: false,
+    ready: false,
+    host: null,
+    place: null,
+    secretError: null,
+    inUse: false,
+    allowedHere: false,
+    npSupports: true,
+  } as EmbedServerView,
+}
+
 function chatAnswer(question: string): Promise<ChatTurn> {
   const words = question.toLowerCase().split(/\W+/).filter((w) => w.length > 3)
   const notes = vault.files.filter((f) => f.kind === 'Note')
@@ -688,6 +704,26 @@ export async function invoke<T>(cmd: string, args: Record<string, unknown> = {})
         return null
       case 'chat_reset':
         return null
+      case 'embed_server_status':
+        return fakeServer.view
+      case 'embed_server_save': {
+        const settings = args.settings as EmbedServerView['settings']
+        fakeServer.view = { ...fakeServer.view, settings, ready: Boolean(settings.baseUrl && settings.model && settings.dim) }
+        const host = settings.baseUrl.replace(/^https?:\/\//, '').split('/')[0] || null
+        fakeServer.view = { ...fakeServer.view, host, place: host ? 'network' : null }
+        return fakeServer.view
+      }
+      case 'embed_server_set_token':
+        fakeServer.view = { ...fakeServer.view, tokenSaved: Boolean(args.token) }
+        return fakeServer.view
+      case 'embed_server_test':
+        return 1024
+      case 'embed_server_use':
+        fakeServer.view = { ...fakeServer.view, inUse: Boolean(args.on) }
+        return fakeServer.view
+      case 'embed_server_allow':
+        fakeServer.view = { ...fakeServer.view, allowedHere: true }
+        return fakeServer.view
       default:
         throw { kind: 'npRefused', message: `the harness has no command named ${cmd}` }
     }
