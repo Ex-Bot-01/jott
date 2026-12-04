@@ -83,6 +83,27 @@ What it takes in **Jott**, once np has it:
 **This needs your decision** (question A), because it opens a change in note-processor and touches its ADRs 0003 and
 0011.
 
+### Decided
+
+Question A was answered yes. np 0.10.0 has the provider (note-processor ADR 0012), and Jott's half is built like this:
+
+- **The row** asks for the address, the model, the **width** (np needs it, because it is part of the vectors' identity)
+  and, under *More*, a query prefix and a passage prefix. **Test** embeds the fixed word `test`, which is not note
+  text, and fills in the width from the answer. Settings live in `embed-server.json` in Jott's data folder. The token
+  goes to the credential store as `embed-endpoint`.
+- **Use this server** calls np's `embeddings.enable` with `provider: "openai-compatible"`, the model, the width and both
+  prefixes. It needs np 0.10.0 or newer, read from np's version because no new method announces it. **Stop using it**
+  goes back to the local model when its bytes are on disk, and switches embeddings off otherwise. Changing the model,
+  the width or a prefix makes np embed every note again, and the row says so before it saves.
+- **Per folder, once.** While the server is in use and the open folder is not allowed for its host, Jott embeds
+  nothing there and its searches match words only. A card names the host and where it is and asks. *Allow* is
+  remembered per folder and host. *Not now* leaves the folder on words until the person allows it in Settings.
+- **Jott decides `NP_EMBED_BASE_URL` and `NP_EMBED_API_KEY` for every np it starts.** They are set only while the
+  server is in use and the open folder is allowed, and removed otherwise, so a variable left in somebody's shell
+  cannot send notes anywhere without the question. np children that were started with the other answer are restarted.
+- **Not built:** images to the server, a token per folder, and retries. np reports an unreachable server as
+  `offline`, and a search then answers from words, as np does.
+
 ## 3. The search that stopped waiting
 
 ### What is known
