@@ -123,6 +123,12 @@ impl Stamps {
         self.files.entry(rel.to_string()).or_default().refused = Some(reason.to_string());
     }
 
+    /// np now embeds with another model, so no note's vectors are current any more. The index verdicts stand: the
+    /// words np indexed did not change. Answers how many notes lost their mark.
+    pub fn forget_embedded(&mut self) -> usize {
+        self.files.values_mut().filter_map(|stamp| stamp.embedded.take()).count()
+    }
+
     /// Write the whole file: temp in the same directory, then one rename, so a crash leaves either
     /// the old record or the new one.
     pub fn save(&self) -> Result<(), StoreError> {

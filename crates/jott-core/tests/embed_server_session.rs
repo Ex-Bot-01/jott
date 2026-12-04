@@ -13,6 +13,7 @@ use jott_core::ipc::{ErrorKind, VaultSession};
 use jott_core::llm::MemorySecrets;
 use jott_core::np::resolve::NpSource;
 use jott_core::np::{NpFeatures, NpInfo};
+use jott_core::vault::stamps::Stamps;
 use jott_core::vault::store::Consent;
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -202,6 +203,10 @@ async fn using_the_server_tells_np_everything_but_where_it_is() {
     replies["embeddings.enable"] = json!({"changed": ["embeddings.provider", "embeddings.model", "embeddings.dim"],
         "model": "m", "provider": "openai-compatible", "fetch": null, "persisted_to": "/fake/config.toml"});
     let h = Harness::new(replies);
+    let hash = jott_core::hashes::sha256_file(&h.vault.path().join("a.md")).unwrap();
+    let mut stamps = Stamps::with_root(h.data.path().to_path_buf(), h.vault.path());
+    stamps.mark_embedded("a.md", &hash);
+    stamps.save().unwrap();
 
     let old = h.session("0.9.0");
     old.attach_embed_server(h.server()).await;
@@ -213,6 +218,7 @@ async fn using_the_server_tells_np_everything_but_where_it_is() {
 
     let session = h.session("0.10.0");
     session.attach_embed_server(h.server()).await;
+    let mut events = session.subscribe_events();
     session.use_embed_server(true).await.expect("np took it");
     let enables = h.calls_to("embeddings.enable");
     assert_eq!(enables.len(), 1);
@@ -222,6 +228,9 @@ async fn using_the_server_tells_np_everything_but_where_it_is() {
     );
     let sent = enables[0]["params"].to_string();
     assert!(!sent.contains("box.lan") && !sent.contains("k3y"), "{sent}");
+    // a.md was embedded by the local model before the switch. Under the server it is owed again, and this folder has
+    // not been allowed yet, so the work waits and the question is asked.
+    wait_for(&mut events, |e| matches!(e, IngestEvent::NeedsServerConsent { .. }).then_some(())).await;
     session.close().await;
 }
 
