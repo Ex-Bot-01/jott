@@ -8,7 +8,7 @@ import type { EmbedServerSettings, EmbedServerView, Place } from './ipc'
  *  server and Jott has none set up, which is a different thing to ask for. */
 export function serverConsentSentence(folder: string, host: string | null, place: Place | null): string {
   if (host === null || place === null) {
-    return `note-processor is set to take its vectors from an embedding server, and none is set up in Jott. Set one up in Settings → Models. Until then, notes in ${folder} are searched by their words only.`
+    return `note-processor is set to take its vectors from an embedding server, and none is set up in Jott. Set one up in Settings → Endpoints. Until then, notes in ${folder} are searched by their words only.`
   }
   return `Embedding sends the text of notes from ${folder} to ${host} (${placeWords(place)}), which computes their vectors. Allow it for this folder? Until then, it is searched by words only.`
 }

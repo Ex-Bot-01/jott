@@ -4,6 +4,7 @@
 
   import Icon from './Icon.svelte'
   import { displayName, folderOf } from './palette'
+  import type { MarkerTone } from './tree'
 
   let {
     rel,
@@ -20,6 +21,8 @@
     onclose,
     chatOpen = false,
     onchat = () => {},
+    stamp = null,
+    onokf = null,
     menuOpen = $bindable(false),
   }: {
     rel: string | null
@@ -36,6 +39,10 @@
     onclose: () => void
     chatOpen?: boolean
     onchat?: () => void
+    /** Whether the open note is embedded, in the tree's own words and tone. */
+    stamp?: { tone: MarkerTone; title: string } | null
+    /** Convert the open note to the Open Knowledge Format. Absent where the note cannot be changed. */
+    onokf?: (() => void) | null
     /** Held by the window too, so Escape closes this menu before anything behind it. */
     menuOpen?: boolean
   } = $props()
@@ -61,7 +68,24 @@
     {:else if saveWord}
       <span class="word phase" data-phase={savePhase} data-testid="save-word">{saveWord}</span>
     {/if}
+    {#if stamp && stamp.tone !== 'none'}
+      <span class="stamp" data-tone={stamp.tone} data-testid="note-stamp" title={stamp.title}>
+        <span class="bead" aria-hidden="true"></span>{stamp.tone === 'embedded' ? 'embedded' : stamp.tone === 'queued' ? 'not embedded' : stamp.tone === 'waiting' ? 'not indexed' : 'refused'}
+      </span>
+    {/if}
     <span class="grow"></span>
+    {#if onokf && !readonly}
+      <button
+        type="button"
+        class="okf"
+        data-testid="convert-okf"
+        title="Convert this note to the Open Knowledge Format with the chat model. You see the result before anything changes."
+        onclick={onokf}
+      >
+        <Icon name="convert" />
+        <span>OKF</span>
+      </button>
+    {/if}
     {@render chatButton()}
     <button
       type="button"
@@ -150,6 +174,41 @@
   }
   .grow {
     flex: 1;
+  }
+  .stamp {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    color: var(--faint);
+    font-size: 12px;
+    white-space: nowrap;
+  }
+  .stamp .bead {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    box-shadow: inset 0 0 0 1.5px color-mix(in srgb, currentColor 55%, transparent);
+  }
+  .stamp[data-tone='embedded'] .bead {
+    background: #2f9e44;
+    box-shadow: none;
+  }
+  .stamp[data-tone='queued'] .bead {
+    background: color-mix(in srgb, #0c8599 45%, transparent);
+    box-shadow: inset 0 0 0 1.5px #0c8599;
+  }
+  .stamp[data-tone='refused'] .bead {
+    background: #d9832b;
+    box-shadow: none;
+  }
+  .okf {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 3px 9px;
+    font-size: 12px;
+    font-weight: 600;
+    letter-spacing: 0.02em;
   }
   .icon.on {
     color: var(--accent);

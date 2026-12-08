@@ -3,11 +3,15 @@
 
 mod llm_fake;
 
-use jott_core::chat::{self, local::LocalTime, tools, ChatEvent, ChatSettings, Found, Hit, Notes, Remote, TaskFilter};
+use jott_core::chat::{
+    self, local::LocalTime, tools, ApprovalRequest, Approvals, ChatEvent, ChatSettings, Found, Hit, Notes, Remote, TaskFilter, WritePolicy,
+};
 use jott_core::llm::{Endpoint, LlmClient, LlmError, Role};
 use llm_fake::{fake, json_answer, sse_answer};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::Mutex;
 
 /// A folder of notes in memory. Search matches a note when its text contains the query, case aside.
@@ -493,4 +497,224 @@ async fn tasks_are_neither_offered_nor_run_where_np_keeps_none() {
 async fn a_folder_that_cannot_answer_says_so_rather_than_inventing_numbers() {
     let ran = tools::run(&folder(), &remote("http://127.0.0.1:9/v1"), &ChatSettings::default(), "index_status", "{}").await;
     assert!(ran.result.contains("cannot report on its index"), "{}", ran.result);
+}
+
+// ---- Writing: the model changes notes only when the person allows it. ----
+
+/// A folder the model may write into, held in memory.
+struct Desk(Mutex<BTreeMap<String, String>>);
+
+impl Desk {
+    fn new(notes: &[(&str, &str)]) -> Self {
+        Self(Mutex::new(notes.iter().map(|(p, t)| (p.to_string(), t.to_string())).collect()))
+    }
+    fn get(&self, rel: &str) -> Option<String> {
+        self.0.lock().unwrap().get(rel).cloned()
+    }
+}
+
+impl Notes for Desk {
+    async fn search(&self, _query: &str, _limit: u8, rerank: bool) -> Result<Found, String> {
+        Ok(Found { hits: Vec::new(), reranked: rerank, note: None })
+    }
+    fn read(&self, rel: &str) -> Result<String, String> {
+        self.get(rel).ok_or_else(|| format!("{rel} is not a note in this folder"))
+    }
+    fn list(&self) -> Result<Vec<(String, bool)>, String> {
+        Ok(self.0.lock().unwrap().keys().map(|k| (k.clone(), false)).collect())
+    }
+    fn name(&self) -> String {
+        "Desk".to_string()
+    }
+    fn exists(&self, rel: &str) -> Result<bool, String> {
+        Ok(self.0.lock().unwrap().contains_key(rel))
+    }
+    fn write(&self, rel: &str, text: &str) -> Result<(), String> {
+        self.0.lock().unwrap().insert(rel.to_string(), text.to_string());
+        Ok(())
+    }
+}
+
+/// The person, answering every question the same way and counting them.
+struct Person {
+    allow: bool,
+    asked: Mutex<u64>,
+}
+
+impl Approvals for Person {
+    fn ask(&self) -> (u64, Pin<Box<dyn Future<Output = bool> + Send>>) {
+        let mut asked = self.asked.lock().unwrap();
+        *asked += 1;
+        let allow = self.allow;
+        (*asked, Box::pin(async move { allow }))
+    }
+}
+
+fn asking() -> ChatSettings {
+    ChatSettings { writes: WritePolicy::Ask, ..ChatSettings::default() }
+}
+
+#[tokio::test]
+async fn the_model_creates_and_edits_notes_once_the_person_allows_each_change() {
+    let (base, mut seen) = fake(vec![
+        sse_answer(&[&call("c1", "create_note", json!({"path": "ideas/garden", "text": "# Garden\nTomatoes."}))]),
+        sse_answer(&[&call("c2", "edit_note", json!({"path": "kestrel.md", "find": "gatepost", "replace": "fence"}))]),
+        sse_answer(&[&text("Done: `ideas/garden.md`.")]),
+    ])
+    .await;
+    let desk = Desk::new(&[("kestrel.md", "The kestrel sat on the gatepost.\n")]);
+    let person = Person { allow: true, asked: Mutex::new(0) };
+    let mut events = Vec::new();
+    let outcome = chat::run_turn_with(&desk, &remote(&base), &asking(), &mut Vec::new(), "Sort my notes", &person, |e| events.push(e))
+        .await
+        .unwrap();
+
+    assert_eq!(desk.get("ideas/garden.md").as_deref(), Some("# Garden\nTomatoes.\n"), "a name without .md gets it");
+    assert_eq!(desk.get("kestrel.md").as_deref(), Some("The kestrel sat on the fence.\n"));
+    assert_eq!(outcome.changed, ["ideas/garden.md", "kestrel.md"]);
+    assert_eq!(*person.asked.lock().unwrap(), 2, "one question per change");
+    let approval = events.iter().find_map(|e| match e {
+        ChatEvent::Approval(request) => Some(request.clone()),
+        _ => None,
+    });
+    let approval = approval.expect("the person was shown the change");
+    assert_eq!((approval.action, approval.summary.as_str()), ("create", "create ideas/garden.md"));
+    assert!(events.contains(&ChatEvent::Changed("kestrel.md".into())), "the window hears what changed");
+    assert!(events.contains(&ChatEvent::Step("edited kestrel.md".into())));
+
+    let first = seen.recv().await.unwrap().json();
+    let names = tool_names(&first);
+    for tool in ["create_note", "append_to_note", "edit_note", "write_note"] {
+        assert!(names.contains(&tool.to_string()), "{tool} is offered when changes are allowed: {names:?}");
+    }
+    assert!(first["messages"][0]["content"].as_str().unwrap().contains("leave the source note as it is"));
+}
+
+#[tokio::test]
+async fn a_declined_change_writes_nothing_and_the_model_is_told() {
+    let (base, mut seen) = fake(vec![
+        sse_answer(&[&call("c1", "append_to_note", json!({"path": "kestrel.md", "text": "More."}))]),
+        sse_answer(&[&text("Left it alone.")]),
+    ])
+    .await;
+    let desk = Desk::new(&[("kestrel.md", "The kestrel.")]);
+    let person = Person { allow: false, asked: Mutex::new(0) };
+    let mut events = Vec::new();
+    let outcome = chat::run_turn_with(&desk, &remote(&base), &asking(), &mut Vec::new(), "Add more", &person, |e| events.push(e))
+        .await
+        .unwrap();
+
+    assert_eq!(desk.get("kestrel.md").as_deref(), Some("The kestrel."));
+    assert!(outcome.changed.is_empty());
+    assert!(events.contains(&ChatEvent::Step("not allowed: add to kestrel.md".into())));
+    let _ = seen.recv().await.unwrap();
+    let second = seen.recv().await.unwrap().json();
+    assert!(second["messages"][3]["content"].as_str().unwrap().contains("declined"));
+}
+
+#[tokio::test]
+async fn reading_only_offers_no_writing_tools_and_refuses_them_if_called() {
+    let settings = ChatSettings::default();
+    let names: Vec<&str> = tools::specs(&settings, &remote("http://127.0.0.1:9/v1")).iter().map(|s| s.name).collect();
+    assert!(!names.iter().any(|n| tools::is_write(n)), "{names:?}");
+    let desk = Desk::new(&[]);
+    let ran = tools::run(&desk, &remote("http://127.0.0.1:9/v1"), &settings, "create_note", r#"{"path":"a.md","text":"x"}"#).await;
+    assert!(ran.result.contains("no such tool"));
+    assert_eq!(desk.get("a.md"), None);
+}
+
+#[test]
+fn a_change_that_cannot_work_is_refused_before_anyone_is_asked() {
+    let desk = Desk::new(&[("a.md", "one two one\n"), ("win.md", "first line\r\nsecond line\r\n")]);
+    let refusal = |name: &str, args: Value| tools::plan_write(&desk, name, &args.to_string()).unwrap_err().result;
+
+    assert!(refusal("create_note", json!({"path": "a.md", "text": "x"})).contains("already a note"));
+    assert!(refusal("edit_note", json!({"path": "a.md", "find": "one", "replace": "1"})).contains("appears 2 times"));
+    assert!(refusal("edit_note", json!({"path": "a.md", "find": "three", "replace": "3"})).contains("not in a.md"));
+    assert!(refusal("append_to_note", json!({"path": "missing.md", "text": "x"})).contains("use create_note"));
+    assert!(refusal("create_note", json!({"path": "../outside.md", "text": "x"})).contains("not a path inside"));
+    assert!(refusal("create_note", json!({"path": "photo.png", "text": "x"})).contains("only Markdown"));
+
+    let crlf = tools::plan_write(&desk, "edit_note", &json!({"path": "win.md", "find": "first line\nsecond", "replace": "1st\n2nd"}).to_string()).unwrap();
+    assert_eq!(crlf.text, "1st\r\n2nd line\r\n", "a passage copied with \\n still matches a note written with \\r\\n");
+
+    let appended = tools::plan_write(&desk, "append_to_note", &json!({"path": "a.md", "text": "three"}).to_string()).unwrap();
+    assert_eq!(appended.text, "one two one\n\nthree\n");
+    let rewrite = tools::plan_write(&desk, "write_note", &json!({"path": "new.md", "text": "fresh"}).to_string()).unwrap();
+    assert_eq!(rewrite.action, "create", "rewriting a note that is not there creates it");
+}
+
+#[tokio::test]
+async fn a_long_note_is_read_in_parts() {
+    let notes = MemNotes::new(&[("long.md", "abcdefghijklmnopqrstuvwxy")]);
+    let settings = ChatSettings { read_cap: 10, ..ChatSettings::default() };
+    let remote = remote("http://127.0.0.1:9/v1");
+    let part = |args: &'static str| {
+        let (notes, settings, remote) = (&notes, &settings, &remote);
+        async move {
+            let ran = tools::run(notes, remote, settings, "read_note", args).await;
+            (serde_json::from_str::<Value>(&ran.result).unwrap(), ran.summary)
+        }
+    };
+    let (first, summary) = part(r#"{"path":"long.md"}"#).await;
+    assert_eq!((first["text"].as_str(), first["next_offset"].as_u64()), (Some("abcdefghij"), Some(10)));
+    assert_eq!(first["total_characters"], 25);
+    assert_eq!(summary, "read long.md · characters 1–10 of 25");
+    let (last, _) = part(r#"{"path":"long.md","offset":20}"#).await;
+    assert_eq!(last["text"], "uvwxy");
+    assert!(last.get("truncated").is_none());
+    let (beyond, _) = part(r#"{"path":"long.md","offset":25}"#).await;
+    assert!(beyond["error"].as_str().unwrap().contains("nothing at offset 25"));
+}
+
+#[test]
+fn an_approval_reaches_the_window_with_what_would_change() {
+    let request = ApprovalRequest {
+        id: 3,
+        action: "edit",
+        path: "a.md".into(),
+        summary: "edit a.md".into(),
+        removed: Some("old".into()),
+        added: "new".into(),
+    };
+    assert_eq!(
+        serde_json::to_value(ChatEvent::Approval(request)).unwrap(),
+        json!({"type": "approval", "text": {"id": 3, "action": "edit", "path": "a.md", "summary": "edit a.md", "removed": "old", "added": "new"}})
+    );
+    assert_eq!(serde_json::to_value(ChatEvent::Changed("a.md".into())).unwrap(), json!({"type": "changed", "text": "a.md"}));
+}
+
+/// Somebody typing in the notes while the approval card is open: each question changes a note before it is answered.
+struct TypingMeanwhile<'a> {
+    desk: &'a Desk,
+    asked: Mutex<u64>,
+}
+
+impl Approvals for TypingMeanwhile<'_> {
+    fn ask(&self) -> (u64, Pin<Box<dyn Future<Output = bool> + Send>>) {
+        let mut asked = self.asked.lock().unwrap();
+        *asked += 1;
+        let (rel, typed) = if *asked == 1 { ("a.md", "one\nmine\n") } else { ("c.md", "typed by me\n") };
+        self.desk.0.lock().unwrap().insert(rel.to_string(), typed.to_string());
+        (*asked, Box::pin(async { true }))
+    }
+}
+
+#[tokio::test]
+async fn an_allowed_change_never_overwrites_what_was_typed_while_the_person_was_asked() {
+    let (base, _seen) = fake(vec![
+        sse_answer(&[&call("c1", "append_to_note", json!({"path": "a.md", "text": "two"}))]),
+        sse_answer(&[&call("c2", "write_note", json!({"path": "c.md", "text": "rewritten"}))]),
+        sse_answer(&[&text("Done.")]),
+    ])
+    .await;
+    let desk = Desk::new(&[("a.md", "one\n"), ("c.md", "old\n")]);
+    let person = TypingMeanwhile { desk: &desk, asked: Mutex::new(0) };
+    let mut events = Vec::new();
+    let outcome = chat::run_turn_with(&desk, &remote(&base), &asking(), &mut Vec::new(), "go", &person, |e| events.push(e)).await.unwrap();
+
+    assert_eq!(desk.get("a.md").as_deref(), Some("one\nmine\n\ntwo\n"), "the addition lands after what was typed");
+    assert_eq!(desk.get("c.md").as_deref(), Some("typed by me\n"), "a rewrite of a note that changed is not written");
+    assert_eq!(outcome.changed, ["a.md"]);
+    assert!(events.iter().any(|e| matches!(e, ChatEvent::Step(s) if s.contains("changed while the person was being asked"))), "{events:?}");
 }

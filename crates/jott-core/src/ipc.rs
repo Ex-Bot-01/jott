@@ -1028,6 +1028,12 @@ impl VaultSession {
         files::create_folder(&self.vault, rel).map_err(IpcError::from)
     }
 
+    /// Whether anything sits at `rel`. A path that leaves the folder is refused rather than answered.
+    pub fn entry_exists(&self, rel: &str) -> Result<bool, IpcError> {
+        let path = files::PathGuard::new(&self.vault).resolve(rel).map_err(IpcError::from)?;
+        Ok(std::fs::symlink_metadata(path).is_ok())
+    }
+
     /// Mirror text the editor holds but has not written (§18.13). Autosave calls this on its own tick,
     /// which is the difference between "we lose nothing typed" and a promise.
     pub fn mirror_buffer(&self, rel: &str, text: &str) -> Result<(), IpcError> {

@@ -1145,6 +1145,43 @@ you can reach, for example llama.cpp started with `--embedding`, or Ollama with 
     log), and searches find notes by meaning. Open another folder: it asks again.
 11. **Stop using it.** Press *Stop using it*: searches go back to the model on this computer if it is downloaded.
 
+## 2b-zp. Since 0.4.0: endpoints in one place, a chat that writes, Convert to OKF
+
+Design: [`docs/superpowers/specs/2026-12-08-endpoints-chat-writes-okf-design.md`](superpowers/specs/2026-12-08-endpoints-chat-writes-okf-design.md).
+You need a chat model with tool calling and, for 3–4, an embedding server. A gateway that serves both under one address
+and one token is the case this release was built for.
+
+1. **Endpoints.** Settings → Endpoints shows the chat model, Embeddings and Reranking in one place. Choose *One token for
+   all endpoints*, type the token once, fill in the addresses (*Same as chat* copies the chat address) and the models,
+   and *Test* each one. Windows Credential Manager has `shared-endpoint` under Jott; `%APPDATA%\jott\endpoints.json`
+   holds `"sharedToken": true` and no token.
+2. **Back to one token each.** Choose *A separate token for each endpoint* and *Save*: each endpoint uses its own token
+   again, and the shared one is still saved for later.
+3. **The embedding server is used on Save.** With *Use this server to embed notes* ticked, *Save*. The section asks
+   whether this folder's notes may go to the server, naming it. *Allow*: `%APPDATA%\note-processor\config.toml` now has
+   `provider = "openai-compatible"`, the notes are embedded by the server, and the green dots appear beside them in the
+   tree. Neither "Meaning search is off" nor "Needs your answer" appears.
+4. **A server set up but not used.** Untick the box and *Save*, then open Settings and close it again. The card says an
+   embedding server is set up but not in use, names it, and offers *Use it for this folder*. The foot of the sidebar
+   says *Embedding server not in use*; its popover has the same button.
+5. **The chat writes, after asking.** Ask it to sort a long note into other notes and keep the original. While it
+   works, a spinner and *Thinking · N s* or the running tool are always on screen. Each change appears as a card with
+   the text it adds; nothing is written before *Allow*. *Decline* one and check that note is unchanged. *Allow all in
+   this chat* stops the questions until *New chat*. The original note is unchanged afterwards, the new notes are in the
+   tree, and *Changed:* under the answer opens them.
+6. **Long notes.** In the steps, a note longer than 12,000 characters is read in parts ("characters 1–12000 of …").
+7. **Convert to OKF.** Open a note and press *OKF* beside the chat button. It names the model and the server and sends
+   nothing until *Convert*. The review shows the original on the left — lines the new version lost are marked — and
+   the new version on the right with YAML frontmatter (`type`, `title`, `description`, `tags`,
+   `generated: { by: "jott/<model>", … }`). Edit it there; *Accept* stays disabled until you tick *I have read…* and
+   type your reviewer id (it is not filled in from your Windows login). *Accept as a copy* writes `<name> (OKF).md`
+   with `verified: { by: "human:<your id>", … }` and leaves the note alone; *Accept and replace* changes the note and
+   the editor shows it at once. Next time the id is already there.
+8. **Markers.** Every note in the tree has a marker beside its name; hover it for what it means. The open note's state
+   is in the top bar.
+9. **Typing while asked.** With *Ask me before each change*, let the chat propose an addition to the note that is open,
+   type a line into that note before pressing *Allow*, then allow: your line is still there, with the addition after it.
+
 ## 4. The question only Windows can answer: write-lock contention
 
 np takes a lock on the workspace while it indexes, and on Windows that lock is a file others cannot open.

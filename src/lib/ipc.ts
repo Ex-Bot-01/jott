@@ -608,6 +608,9 @@ export const flushOnClose = () => invoke<void>('flush_on_close')
 
 // ---- chat (`crates/jott-core/src/chat/service.rs`; `chat_service.rs` pins these shapes on the Rust side) ----
 
+/** Whether the model may change notes: never, after asking each time, or without asking. */
+export type WritePolicy = 'off' | 'ask' | 'allow'
+
 export interface ChatSettings {
   baseUrl: string
   model: string
@@ -615,6 +618,9 @@ export interface ChatSettings {
   notesPerSearch: number
   rerankBaseUrl: string
   rerankModel: string
+  /** How many times the model may call tools before it has to answer. */
+  maxRounds: number
+  writes: WritePolicy
 }
 
 export interface ChatStatus {
@@ -624,6 +630,11 @@ export interface ChatStatus {
   rerankTokenSaved: boolean
   /** An address and a model are set. */
   ready: boolean
+  /** The chat server's host and where it is, for sentences about where note text goes. */
+  host?: string | null
+  place?: Place | null
+  rerankHost?: string | null
+  rerankPlace?: Place | null
   /** The credential store could not be asked, in its own words. */
   secretError: string | null
 }
@@ -668,11 +679,29 @@ export interface ChatTurn {
   text: string
   /** Notes the model read, in order, once each. */
   used: string[]
+  /** Notes the model created or changed. Absent from an older core. */
+  changed?: string[]
   toolsRefused: boolean
 }
 
-/** `working`: a tool started and has not finished; the next `step` closes it. */
-export type ChatEvent = { type: 'text' | 'step' | 'notice' | 'working'; text: string }
+/** A change the model wants to make, shown to the person before anything is written. */
+export interface ApprovalRequest {
+  id: number
+  action: 'create' | 'append' | 'edit' | 'replace'
+  path: string
+  /** "create ideas/garden.md" */
+  summary: string
+  /** The text that goes away, when any does. */
+  removed: string | null
+  /** The text that arrives. */
+  added: string
+}
+
+/** `working`: a tool started and has not finished; the next `step` closes it. `changed`: a note was written.
+ *  `approval`: a change waits for the person's answer. */
+export type ChatEvent =
+  | { type: 'text' | 'step' | 'notice' | 'working' | 'changed'; text: string }
+  | { type: 'approval'; text: ApprovalRequest }
 
 export type TokenSlot = 'chat' | 'rerank'
 
@@ -747,3 +776,38 @@ export const chatReset = () => completed(invoke<void>('chat_reset'))
 export const chatWarm = () => completed(invoke<void>('chat_warm'))
 export const onChatEvent = (handler: (event: ChatEvent) => void) =>
   listen<ChatEvent>('chat://event', (envelope) => handler(envelope.payload))
+/** The person's answer to a change the model wants to make. `all` allows every further change in this chat. */
+export const chatApprove = (id: number, allow: boolean, all = false) => invoke<boolean>('chat_approve', { id, allow, all })
+
+// ---- one token for every endpoint, or one each (`crates/jott-core/src/llm/tokens.rs`) ----
+
+export interface TokensStatus {
+  /** One token is used for every endpoint. */
+  shared: boolean
+  sharedSaved: boolean
+  secretError: string | null
+}
+
+export const tokensStatus = () => invoke<TokensStatus>('tokens_status')
+export const tokensSetShared = (on: boolean) => invoke<TokensStatus>('tokens_set_shared', { on })
+/** `null` or blank removes the shared token. */
+export const tokensSetSharedToken = (token: string | null) => invoke<TokensStatus>('tokens_set_shared_token', { token })
+
+// ---- converting a note to the Open Knowledge Format (`crates/jott-core/src/chat/okf.rs`) ----
+
+export interface OkfDraft {
+  text: string
+  model: string
+  /** The server stopped the answer because it ran out of room, so the end of the note may be missing. */
+  cut: boolean
+  /** What core's OKF check found: errors block accepting the draft until they are fixed. */
+  check: { errors: string[]; warnings: string[] }
+}
+
+/** Sends the note's text to the chat model and answers the converted document. Nothing is written. `files` is every
+ *  file in the folder, so the note's `[[wikilinks]]` can be resolved. */
+export const okfConvert = (rel: string, text: string, files: string[]) => invoke<OkfDraft>('okf_convert', { rel, text, files })
+export const okfCancel = () => invoke<boolean>('okf_cancel')
+/** The person accepted the reviewed draft: answers it with their `verified` event added. Refuses a draft that is not
+ *  valid OKF. Nothing is written. */
+export const okfVerify = (text: string, reviewer: string) => invoke<string>('okf_verify', { text, reviewer })

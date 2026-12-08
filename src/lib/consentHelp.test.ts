@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { cardClipboard, cardSentences, panelLines, type ConsentOutcome } from './consentHelp'
+import { cardClipboard, cardOffersServer, cardSentences, panelLines, type ConsentOutcome } from './consentHelp'
 import type { ConsentHelp } from './ipc'
 
 const FILE = 'C:\\Users\\chris\\AppData\\Roaming\\note-processor\\config.toml'
@@ -35,7 +35,7 @@ describe('the card after a consent answer', () => {
     expect(card).toContain('You allowed downloads')
 
     const notYet = cardSentences({ help: help({ autoFetch: false }), refusal: null }).join(' ')
-    expect(notYet).toContain('Download it in Settings → Models')
+    expect(notYet).toContain('Download one in Settings → Local models')
   })
 
   it('quotes np’s refusal byte for byte, in its own sentence', () => {
@@ -64,11 +64,26 @@ describe('the card after a consent answer', () => {
     expect(sentences).toEqual([])
   })
 
+  it('offers an embedding server that is set up instead of a download, and is quiet once it is in use', () => {
+    // The report: an external embedding server was configured and the card still said the model was not downloaded.
+    const server = { ready: true, inUse: false, host: 'api.example.com', place: 'internet' as const, model: 'qwen3-embedding-0.6b' }
+    const facts = { help: help({ autoFetch: false }), refusal: null, server }
+    expect(cardOffersServer(facts)).toBe(true)
+    const card = cardSentences(facts).join(' ')
+    expect(card).toContain('an embedding server is set up (qwen3-embedding-0.6b at api.example.com (on the internet)) but not in use')
+    expect(card).not.toContain('Download')
+
+    const inUse = { ...facts, server: { ...server, inUse: true } }
+    expect(cardOffersServer(inUse)).toBe(false)
+    expect(cardSentences(inUse), 'no download advice while the server provides the vectors').toEqual([])
+    expect(cardOffersServer({ ...facts, server: { ...server, ready: false } }), 'a half-filled server is not an offer').toBe(false)
+  })
+
   it('never implies a yes that nobody gave, and never implies a no that somebody did', () => {
-    // An unanswered question and a declined one both read as "not downloaded yet", with the way to download it; an
-    // allowed one gets its own sentence.
+    // An unanswered question and a declined one both read as "no embedding model is set up yet", with the ways to get
+    // one; an allowed one gets its own sentence.
     const off = cardSentences({ help: help({ autoFetch: false }), refusal: null }).join(' ')
-    expect(off).toContain('the embedding model is not downloaded yet')
+    expect(off).toContain('no embedding model is set up yet')
     const allowed = cardSentences({ help: help({ gap: 'providerMissing', autoFetch: true }), refusal: null }).join(' ')
     expect(allowed).toContain('You allowed downloads')
     expect(allowed).not.toContain('not downloaded yet')
@@ -105,7 +120,7 @@ describe('the card after a consent answer', () => {
     // an issue link and no way to allow anything. Now the sentence names *Allow the download* and the card carries
     // exactly that button (`App.svelte`), so a reader is never sent to a control that is not there.
     const text = cardSentences({ help: help({ autoFetch: false }), refusal: null }).join(' ')
-    expect(text).toContain('Download it in Settings → Models')
+    expect(text).toContain('Download one in Settings → Local models')
     expect(text).not.toContain('Say the word above')
   })
 
@@ -271,7 +286,7 @@ describe('what the settings panel says about embeddings', () => {
     const missing = { help: help({ gap: 'providerMissing', autoFetch: false }), refusal: null }
     const card = cardSentences(missing).join(' ')
     const panel = panelLines(missing).join(' ')
-    expect(card).toContain('Download it in Settings → Models')
+    expect(card).toContain('Download one in Settings → Local models')
     expect(card).not.toContain('auto_fetch')
     expect(panel).toContain('models.auto_fetch')
     expect(panel).toContain('note-processor has no embedding engine turned on yet')

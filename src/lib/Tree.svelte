@@ -5,9 +5,6 @@
   import type { Row } from './tree'
   import { displayName } from './palette'
 
-  /** Only a note that is still owed something carries a mark; a fully indexed one needs none. */
-  const OWED = new Set(['waiting', 'refused'])
-
   let {
     rows,
     open,
@@ -90,9 +87,11 @@
           {row.kind === 'Folder' ? (row.hasChildren ? (open.has(row.rel) ? '▾' : '▸') : '·') : ''}
         </span>
         <span class="name">{row.kind === 'Note' ? displayName(row.name) : row.name}</span>
-        {#if OWED.has(row.tone)}
-          <!-- Shape as well as colour: a hollow ring for "not indexed yet", ! for a refusal. -->
-          <span class="marker" data-tone={row.tone} title={row.title}>
+        {#if row.tone !== 'none'}
+          <!-- Every note says whether search can find it by meaning: a full green dot is embedded, a half ring is
+               indexed for its words only, a hollow ring is not indexed yet, and ! is a refusal. Shape as well as
+               colour, so it survives a grey screenshot and forced colours. -->
+          <span class="marker" data-tone={row.tone} title={row.title} aria-label={row.title} data-testid="stamp-marker">
             <span class="disc" aria-hidden="true"></span>
             <span class="glyph" aria-hidden="true">{row.marker}</span>
           </span>
@@ -164,7 +163,7 @@
   }
   .marker {
     width: 0.9rem;
-    margin-inline-start: auto;
+    margin-inline-start: 0.1rem;
     flex: none;
     display: inline-flex;
     align-items: center;

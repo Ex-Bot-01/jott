@@ -7,9 +7,9 @@
 //! emission, nothing else.
 
 use jott_core::about::AboutInfo;
-use jott_core::chat::{ChatFailure, ChatService, ChatSettingsDto, ChatStatus, TurnDto};
+use jott_core::chat::{ChatFailure, ChatService, ChatSettingsDto, ChatStatus, OkfDraft, TurnDto};
 use jott_core::embed_server::{EmbedServer, EmbedServerSettings};
-use jott_core::llm::{Slot, SystemSecrets};
+use jott_core::llm::{Slot, SystemSecrets, Tokens, TokensStatus};
 use jott_core::app_paths::app_data_dir;
 use jott_core::sync::guarded;
 use jott_core::diagnostics::{Journal, LocalRecord, RunRecord};
@@ -63,6 +63,8 @@ pub struct App {
     chat: Arc<ChatService>,
     /// Settings → Models' embedding server, attached to every session so each folder knows whether it may use it.
     embed_server: Arc<EmbedServer>,
+    /// One token for every endpoint, or one each: every token above is read through this.
+    tokens: Arc<Tokens>,
 }
 
 impl App {
@@ -73,11 +75,13 @@ impl App {
             app_data_dir().map(|data| (data, false)).unwrap_or_else(|_| (std::env::temp_dir().join("jott"), true));
         let store = VaultStore::new(data.clone());
         let journal = Arc::new(Journal::open(&data));
-        let chat = Arc::new(ChatService::open(&data, Arc::new(SystemSecrets)));
-        let embed_server = Arc::new(EmbedServer::open(&data, Arc::new(SystemSecrets)));
+        let tokens = Arc::new(Tokens::open(&data, Arc::new(SystemSecrets)));
+        let chat = Arc::new(ChatService::open(&data, tokens.clone()));
+        let embed_server = Arc::new(EmbedServer::open(&data, tokens.clone()));
         App {
             chat,
             embed_server,
+            tokens,
             store,
             data,
             np_bundle,
@@ -846,4 +850,71 @@ pub fn chat_warm(app: State<'_, App>) {
     if let Ok(session) = app.current() {
         tauri::async_runtime::spawn(async move { session.warm_search().await });
     }
+}
+
+/// The person's answer to a change the model wants to make. `all` allows every further change in this chat.
+#[tauri::command]
+pub fn chat_approve(id: u64, allow: bool, all: bool, app: State<'_, App>) -> bool {
+    app.chat.approve(id, allow, all)
+}
+
+/// Converts one note to the Open Knowledge Format with the chat model. Nothing is written: the window shows the draft
+/// and saves it only when the person says so.
+#[tauri::command]
+pub async fn okf_convert(rel: String, text: String, files: Option<Vec<String>>, app: State<'_, App>) -> Result<OkfDraft, ChatFailure> {
+    let now_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0);
+    let chat = app.chat.clone();
+    chat.convert_okf(&rel, &text, &files.unwrap_or_default(), now_ms).await
+}
+
+#[tauri::command]
+pub fn okf_cancel(app: State<'_, App>) -> bool {
+    app.chat.cancel_okf()
+}
+
+/// The person accepted a converted note in the review: add their `verified` event, so the note counts as reviewed by a
+/// person. Answers the text to save; nothing is written here.
+#[tauri::command]
+pub fn okf_verify(text: String, reviewer: String) -> Result<String, ChatFailure> {
+    let now_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0);
+    jott_core::chat::okf::verify(&text, &reviewer, &jott_core::chat::local::rfc3339_utc(now_ms))
+        .map_err(|message| ChatFailure { kind: "malformed", message, hosts: Vec::new() })
+}
+
+// ---- Settings → Endpoints: one token for every endpoint, or one each. ----
+
+fn token_failure(e: jott_core::llm::SecretError) -> ChatFailure {
+    ChatFailure { kind: "secret", message: e.to_string(), hosts: Vec::new() }
+}
+
+/// Every np started from now on gets the embedding server's key as it reads after the change.
+async fn tokens_changed(app: &App) {
+    if let Ok(session) = app.current() {
+        session.refresh_remote().await;
+    }
+}
+
+#[tauri::command]
+pub fn tokens_status(app: State<'_, App>) -> TokensStatus {
+    app.tokens.status()
+}
+
+#[tauri::command]
+pub async fn tokens_set_shared(on: bool, app: State<'_, App>) -> Result<TokensStatus, ChatFailure> {
+    let status = app.tokens.set_shared(on).map_err(token_failure)?;
+    tokens_changed(&app).await;
+    Ok(status)
+}
+
+/// Saves the shared token, or removes it when `token` is null or blank. It goes straight to the credential store.
+#[tauri::command]
+pub async fn tokens_set_shared_token(token: Option<String>, app: State<'_, App>) -> Result<TokensStatus, ChatFailure> {
+    use jott_core::llm::SecretStore;
+    let result = match token.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
+        Some(token) => app.tokens.set(Slot::Shared, token),
+        None => app.tokens.remove(Slot::Shared),
+    };
+    result.map_err(token_failure)?;
+    tokens_changed(&app).await;
+    Ok(app.tokens.status())
 }

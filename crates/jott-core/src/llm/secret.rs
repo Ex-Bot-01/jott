@@ -11,6 +11,8 @@ pub enum Slot {
     Chat,
     Rerank,
     Embed,
+    /// One token for every endpoint, used instead of the three above when the person chose that in Settings.
+    Shared,
 }
 
 impl Slot {
@@ -20,15 +22,17 @@ impl Slot {
             Slot::Chat => "chat-endpoint",
             Slot::Rerank => "rerank-endpoint",
             Slot::Embed => "embed-endpoint",
+            Slot::Shared => "shared-endpoint",
         }
     }
 
-    /// The window's name for a slot: `chat`, `rerank` or `embed`.
+    /// The window's name for a slot: `chat`, `rerank`, `embed` or `shared`.
     pub fn from_label(label: &str) -> Option<Slot> {
         match label {
             "chat" => Some(Slot::Chat),
             "rerank" => Some(Slot::Rerank),
             "embed" => Some(Slot::Embed),
+            "shared" => Some(Slot::Shared),
             _ => None,
         }
     }

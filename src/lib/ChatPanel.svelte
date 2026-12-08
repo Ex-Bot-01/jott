@@ -7,7 +7,20 @@
   import * as ipc from './ipc'
   import type { ChatFailure, ChatStatus, HostAsk } from './ipc'
   import type { SearchMode } from './searchSettings'
-  import { answerEntry, applyEvent, consentSentence, finishAnswer, segments, userEntry, workingWords, type ChatEntry } from './chat'
+  import {
+    answerApproval,
+    answerEntry,
+    applyEvent,
+    approvalHeading,
+    consentSentence,
+    finishAnswer,
+    segments,
+    thinkingWords,
+    userEntry,
+    workingWords,
+    type ChatEntry,
+    type PendingChange,
+  } from './chat'
   import { displayName } from './palette'
 
   let {
@@ -55,11 +68,10 @@
     input?.focus()
   }
 
-  /** Ticks once a second while a tool runs, so its clock moves. */
+  /** Ticks once a second while an answer is being written, so the clocks beside "Thinking" and a running tool move. */
   let now = $state(Date.now())
-  const running = $derived(entries.some((e) => e.working !== null))
   $effect(() => {
-    if (!running) return
+    if (!sending) return
     now = Date.now()
     const timer = setInterval(() => (now = Date.now()), 1000)
     return () => clearInterval(timer)
@@ -77,7 +89,12 @@
     input?.focus()
   })
 
-  onDestroy(() => stopListening?.())
+  onDestroy(() => {
+    stopListening?.()
+    // A closed panel cannot show a change waiting to be allowed, or the model's progress: the answer stops with it,
+    // rather than waiting for a question nobody can see.
+    if (sending) void ipc.chatStop().catch(() => false)
+  })
 
   async function follow() {
     await tick()
@@ -129,6 +146,16 @@
     await ipc.chatStop()
   }
 
+  /** The person's answer to a change the model wants to make. */
+  async function decide(change: PendingChange, allow: boolean, all = false) {
+    entries = answerApproval(entries, change.id, allow)
+    try {
+      await ipc.chatApprove(change.id, allow, all)
+    } catch {
+      // The answer already ended; its card says so once the turn finishes.
+    }
+  }
+
   async function newChat() {
     await ipc.chatReset()
     entries = []
@@ -167,6 +194,7 @@
 <aside class="chat" data-testid="chat-panel" aria-label="Chat">
   <header class="head">
     <span class="title">Chat</span>
+    {#if sending}<span class="spinner" data-testid="chat-busy" role="status" aria-label="The model is working"></span>{/if}
     {#if status?.settings.model}<span class="model" title="The model answering">{status.settings.model}</span>{/if}
     <span class="grow"></span>
     <button type="button" class="icon" data-testid="chat-new" title="New chat" aria-label="New chat" onclick={newChat} disabled={entries.length === 0 && !consent}>
@@ -197,14 +225,14 @@
       {:else}
         <div class="entry answer" data-testid="chat-entry" data-role="assistant" data-state={entry.state}>
           {#if entry.steps.length > 0}
-            <details class="steps" data-testid="chat-steps">
+            <!-- Open while the model works, so what it is doing is in view; folded once the answer is written. -->
+            <details class="steps" data-testid="chat-steps" open={entry.state === 'writing'}>
               <summary>{entry.steps.length === 1 ? entry.steps[0] : `${entry.steps.length} steps · ${entry.steps[entry.steps.length - 1]}`}</summary>
               <ul>
                 {#each entry.steps as step, i (i)}<li>{step}</li>{/each}
               </ul>
             </details>
           {/if}
-          {#if entry.working}<p class="thinking" data-testid="chat-working">{workingWords(entry.working, now)}</p>{/if}
           {#each entry.notices as notice, i (i)}<p class="notice" data-testid="chat-notice">{notice}</p>{/each}
           {#each blocks(entry.text) as block, b (b)}
             {#if block.list}
@@ -217,9 +245,42 @@
               </p>
             {/if}
           {/each}
-          {#if entry.state === 'writing' && entry.text === '' && !entry.working}<p class="thinking">Thinking…</p>{/if}
+          {#each entry.approvals as change (change.id)}
+            <div class="approval card" data-testid="chat-approval" data-answer={change.answer}>
+              <p class="approval-head"><b>{approvalHeading(change)}</b></p>
+              {#if change.removed !== null}
+                <pre class="diff removed" aria-label="Text that goes away">{change.removed}</pre>
+              {/if}
+              <pre class="diff added" aria-label="Text that arrives">{change.added}</pre>
+              {#if change.answer === 'waiting'}
+                <div class="row">
+                  <button type="button" class="primary" data-testid="chat-approve" onclick={() => decide(change, true)}>Allow</button>
+                  <button type="button" data-testid="chat-approve-all" title="Allow this and every further change until New chat" onclick={() => decide(change, true, true)}>Allow all in this chat</button>
+                  <button type="button" data-testid="chat-decline" onclick={() => decide(change, false)}>Decline</button>
+                </div>
+              {:else}
+                <p class="notice">{change.answer === 'allowed' ? 'Allowed.' : change.answer === 'declined' ? 'Declined.' : 'Not answered before the chat stopped.'}</p>
+              {/if}
+            </div>
+          {/each}
+          {#if entry.state === 'writing'}
+            <!-- Always visible while the answer is being written, whether a tool runs or the model is thinking, so a
+                 long pause between steps never looks like the chat has stopped. -->
+            <p class="live" data-testid="chat-working" role="status">
+              <span class="spinner" aria-hidden="true"></span>
+              {entry.working ? workingWords(entry.working, now) : thinkingWords(entry.since, now)}
+            </p>
+          {/if}
           {#if entry.state === 'stopped'}<p class="notice">Stopped.</p>{/if}
           {#if entry.state === 'failed'}<p class="error" data-testid="chat-error">{entry.error}</p>{/if}
+          {#if entry.changed.length > 0}
+            <div class="used" data-testid="chat-changed">
+              <span>Changed:</span>
+              {#each entry.changed as rel (rel)}
+                <button type="button" class="link" data-testid="chat-link" data-rel={rel} title={rel} onclick={() => onopennote(rel)}>{displayName(rel)}</button>
+              {/each}
+            </div>
+          {/if}
           {#if entry.used.length > 0}
             <div class="used" data-testid="chat-used">
               <span>Used:</span>
@@ -369,19 +430,66 @@
     margin: 4px 0 0;
     padding-inline-start: 1.2em;
   }
-  .notice,
-  .thinking {
+  .notice {
     margin: 0 0 6px;
     color: var(--faint);
     font-size: 12.5px;
   }
-  .thinking {
-    animation: pulse 1.2s ease-in-out infinite;
+  .live {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin: 4px 0 6px;
+    color: var(--muted);
+    font-size: 12.5px;
   }
-  @keyframes pulse {
-    50% {
-      opacity: 0.4;
+  .spinner {
+    flex: none;
+    width: 12px;
+    height: 12px;
+    border-radius: 50%;
+    border: 2px solid color-mix(in srgb, var(--accent) 25%, transparent);
+    border-top-color: var(--accent);
+    animation: spin 0.8s linear infinite;
+  }
+  @keyframes spin {
+    to {
+      transform: rotate(360deg);
     }
+  }
+  .approval {
+    margin: 6px 0 8px;
+    padding: 10px;
+    display: grid;
+    gap: 6px;
+  }
+  .approval p {
+    margin: 0;
+  }
+  .approval-head {
+    overflow-wrap: anywhere;
+  }
+  .diff {
+    margin: 0;
+    max-height: 220px;
+    overflow: auto;
+    padding: 6px 8px;
+    border-radius: 6px;
+    font-size: 12px;
+    line-height: 1.45;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+  .diff.added {
+    background: color-mix(in srgb, #2f9e44 12%, transparent);
+  }
+  .diff.removed {
+    background: color-mix(in srgb, #d9480f 12%, transparent);
+    text-decoration: line-through;
+    text-decoration-color: color-mix(in srgb, currentColor 35%, transparent);
+  }
+  .approval .row {
+    flex-wrap: wrap;
   }
   .error {
     margin: 0;
@@ -457,8 +565,8 @@
     }
   }
   @media (prefers-reduced-motion: reduce) {
-    .thinking {
-      animation: none;
+    .spinner {
+      animation-duration: 2.4s;
     }
   }
 </style>

@@ -1,13 +1,16 @@
 import { describe, expect, it } from 'vitest'
 import {
+  answerApproval,
   answerEntry,
   applyEvent,
+  approvalHeading,
   clampChatWidth,
   consentSentence,
   failureWords,
   finishAnswer,
   resolveNote,
   segments,
+  thinkingWords,
   userEntry,
   workingWords,
   CHAT_MIN,
@@ -60,7 +63,32 @@ describe('a conversation as events arrive', () => {
     let entries = [userEntry('q'), answerEntry()]
     entries = applyEvent(entries, { type: 'text', text: 'Partial' })
     entries = finishAnswer(entries, { failure: { kind: 'unauthorized', message: 'The server refused the token' } })
-    expect(entries[1]).toMatchObject({ text: 'Partial', state: 'failed', error: 'The server refused the token. Check the token in Settings → Chat.' })
+    expect(entries[1]).toMatchObject({ text: 'Partial', state: 'failed', error: 'The server refused the token. Check the token in Settings → Endpoints.' })
+  })
+
+  it('thinks out loud between steps with a clock, and starts a new paragraph after a tool ran', () => {
+    let entries = [userEntry('q'), answerEntry(1_000)]
+    expect(thinkingWords(entries[1].since, 2_000)).toBe('Thinking…')
+    entries = applyEvent(entries, { type: 'text', text: 'I will read it first.' })
+    entries = applyEvent(entries, { type: 'step', text: 'read Notes.md' }, 5_000)
+    expect(thinkingWords(entries[1].since, 17_000), 'the clock restarts at each step').toBe('Thinking · 12 s')
+    entries = applyEvent(entries, { type: 'text', text: 'Now sorting.' })
+    expect(entries[1].text).toBe('I will read it first.\n\nNow sorting.')
+  })
+
+  it('records changes asked for, the answers given, and notes written', () => {
+    const change = { id: 4, action: 'edit' as const, path: 'a.md', summary: 'edit a.md', removed: 'old', added: 'new' }
+    let entries = [userEntry('q'), answerEntry()]
+    entries = applyEvent(entries, { type: 'approval', text: change })
+    entries = applyEvent(entries, { type: 'approval', text: { ...change, id: 5 } })
+    expect(entries[1].approvals.map((a) => a.answer)).toEqual(['waiting', 'waiting'])
+    entries = answerApproval(entries, 4, true)
+    entries = applyEvent(entries, { type: 'changed', text: 'a.md' })
+    entries = applyEvent(entries, { type: 'changed', text: 'a.md' })
+    expect(entries[1].changed).toEqual(['a.md'])
+    entries = finishAnswer(entries, { failure: { kind: 'stopped', message: 'Stopped.' } })
+    expect(entries[1].approvals.map((a) => a.answer), 'an unanswered question ends with the answer').toEqual(['allowed', 'expired'])
+    expect(approvalHeading(change)).toBe('Edit a.md?')
   })
 })
 

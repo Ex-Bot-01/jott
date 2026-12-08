@@ -3,7 +3,7 @@
 
 mod llm_fake;
 
-use jott_core::chat::{ChatEvent, ChatService, ChatSettingsDto, Found, Here, Hit, Notes, Place};
+use jott_core::chat::{ChatEvent, ChatService, ChatSettingsDto, Found, Here, Hit, Notes, Place, WritePolicy};
 use jott_core::llm::{MemorySecrets, SecretStore, Slot};
 use llm_fake::{fake, json_answer, sse_answer, PAUSE};
 use serde_json::json;
@@ -35,6 +35,7 @@ fn settings(base: &str) -> ChatSettingsDto {
         notes_per_search: 8,
         rerank_base_url: String::new(),
         rerank_model: String::new(),
+        ..ChatSettingsDto::default()
     }
 }
 
@@ -247,4 +248,99 @@ async fn testing_a_server_uses_the_saved_token_unless_another_is_given() {
     let probe = seen.recv().await.unwrap();
     assert_eq!(probe.line, "POST /v1/rerank HTTP/1.1");
     assert_eq!(probe.header("authorization"), None, "no rerank token was saved");
+}
+
+/// A folder that records what was written into it.
+#[derive(Clone, Default)]
+struct Written(Arc<Mutex<Vec<(String, String)>>>);
+
+impl Notes for Written {
+    async fn search(&self, _query: &str, _limit: u8, rerank: bool) -> Result<Found, String> {
+        Ok(Found { hits: Vec::new(), reranked: rerank, note: None })
+    }
+    fn read(&self, _rel: &str) -> Result<String, String> {
+        Err("no".into())
+    }
+    fn list(&self) -> Result<Vec<(String, bool)>, String> {
+        Ok(Vec::new())
+    }
+    fn name(&self) -> String {
+        "Desk".into()
+    }
+    fn exists(&self, _rel: &str) -> Result<bool, String> {
+        Ok(false)
+    }
+    fn write(&self, rel: &str, text: &str) -> Result<(), String> {
+        self.0.lock().unwrap().push((rel.to_string(), text.to_string()));
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn a_change_waits_for_the_persons_answer_and_allow_all_lasts_until_new_chat() {
+    let create = |id: &str, path: &str| {
+        json!({"choices":[{"delta":{"tool_calls":[{"index":0,"id":id,"type":"function","function":{"name":"create_note","arguments":json!({"path": path, "text": "x"}).to_string()}}]},"finish_reason":"tool_calls"}]}).to_string()
+    };
+    let (base, _seen) = fake(vec![
+        sse_answer(&[&create("c1", "one.md")]),
+        sse_answer(&[&create("c2", "two.md")]),
+        sse_answer(&[&text("Both made.")]),
+    ])
+    .await;
+    let data = tempfile::tempdir().unwrap();
+    let (chat, _) = service(data.path());
+    let saved = chat.save_settings(settings(&base)).unwrap();
+    assert_eq!(saved.settings.writes, WritePolicy::Ask, "changes are asked about unless the person says otherwise");
+    let vault = data.path().join("Desk");
+    chat.allow(&vault, &[base[7..base.len() - 3].to_string()]).unwrap();
+
+    let written = Written::default();
+    let (ids_tx, mut ids) = tokio::sync::mpsc::unbounded_channel();
+    let turn = {
+        let (chat, vault, written) = (chat.clone(), vault.clone(), written.clone());
+        tokio::spawn(async move {
+            chat.send_with(written, &vault, Here::default(), "make two notes".into(), move |e| {
+                if let ChatEvent::Approval(request) = e {
+                    let _ = ids_tx.send(request.id);
+                }
+            })
+            .await
+        })
+    };
+    let first = ids.recv().await.unwrap();
+    assert!(written.0.lock().unwrap().is_empty(), "nothing is written while the question is open");
+    assert!(!chat.approve(first + 100, true, false), "an answer to no question changes nothing");
+    assert!(chat.approve(first, true, true), "allow this one and every later one");
+    let done = turn.await.unwrap().unwrap();
+    assert_eq!(done.changed, ["one.md", "two.md"]);
+    assert!(ids.try_recv().is_err(), "after allow-all the second change was not asked about");
+    assert_eq!(written.0.lock().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn converting_to_okf_sends_one_note_and_jott_finishes_what_a_small_model_leaves_out() {
+    let answer = "```markdown\n---\ntype: Meeting Notes\ntitle: Call\n---\n# Call\nSee [[Data Platform]].\n```";
+    let cut = json!({"choices":[{"delta":{"content":"---\ntype: Idea\n---\nHalf"},"finish_reason":"length"}]}).to_string();
+    let (base, mut seen) = fake(vec![sse_answer(&[&text(answer)]), sse_answer(&[&cut])]).await;
+    let data = tempfile::tempdir().unwrap();
+    let (chat, _) = service(data.path());
+    assert_eq!(chat.convert_okf("call.md", "x", &[], 0).await.unwrap_err().kind, "notConfigured");
+    chat.save_settings(settings(&base)).unwrap();
+
+    let original = "---\nx-mine: kept\n---\nCall\nSee [[Data Platform]].\n";
+    let files = vec!["projects/Data Platform.md".to_string()];
+    let draft = chat.convert_okf("call.md", original, &files, 1_796_427_000_000).await.unwrap();
+    assert_eq!(
+        draft.text,
+        "---\ntype: Meeting Notes\ntitle: Call\nx-mine: kept\ngenerated: { by: \"jott/qwen3\", at: \"2026-12-04T23:30:00Z\" }\n---\n\n# Call\nSee [Data Platform](projects/Data%20Platform.md).\n"
+    );
+    assert!(!draft.cut);
+    assert_eq!(draft.check, jott_core::chat::okf::Check::default(), "a clean draft has nothing to fix");
+    let sent = seen.recv().await.unwrap().json();
+    assert_eq!(sent["messages"].as_array().unwrap().len(), 2, "one instruction, one note");
+    assert!(sent.get("tools").is_none(), "a conversion offers no tools");
+    assert!(sent["messages"][1]["content"].as_str().unwrap().contains(original));
+
+    let half = chat.convert_okf("idea.md", "An idea", &[], 0).await.unwrap();
+    assert!(half.cut, "an answer the server cut short says so");
 }

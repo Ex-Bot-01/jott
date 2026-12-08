@@ -149,3 +149,25 @@ measured there.
 20. Issue #34: **+ note keeps its name dialog**, prefilled with a suggested name. Link completion opens on `[[` and
     on `](`, and writes a standard markdown link. All of `docs/superpowers/specs/2026-12-01-issue-34-writing-and-feedback-design.md`
     ships in one release; the white stripe waits for a screenshot.
+
+## Decisions said (endpoints, writing chat, OKF — 0.4.0)
+
+21. **Settings gets one place for every endpoint** (chat, embeddings, reranking), each with its own API token or one
+    token for all of them, chosen by the person. Settings was too small and too hard to read: it is larger now and shows
+    one section at a time.
+22. **An embedding server that is set up must not be reported as a missing download.** Root cause on the reporter's
+    machine: the server was saved but never switched on (a second, hidden button). Saving now switches it on; the card
+    and the sidebar say what is actually needed instead of "Needs your answer".
+23. **The chat may write notes** — reversing review answer 2 of the chat design. It creates, appends and edits; the
+    person allows each change by default ("ask"), can allow all for one chat, or switch writing off. It keeps the
+    person's original text. A working indicator is always on screen while an answer is written.
+24. **Convert to OKF**: a button beside the chat button sends the open note to the chat model. For small models the
+    prompt is a short excerpt of OKF v0.3 plus one example, not the whole spec and not the official `okf-generate`
+    skill (a playbook for agents building whole bundles); the skill's rules that need no judgement are enforced in code
+    instead (`generated` as `<tool>/<model>`, kept keys and review history, resolved relative links, the validator's
+    checks for one file).
+24a. **Only a human-reviewed note is trustworthy** (said). The conversion ends in a review: original left with lost lines
+    marked, new version right and editable; Accept needs a confirmation and the person's reviewer id, and only then adds
+    `verified: { by: "human:<id>" }`. The model can never write `verified`, and the id is never inferred from the
+    computer (the skill's rule 4).
+25. **Every note shows whether it is embedded**, with a marker beside its name.

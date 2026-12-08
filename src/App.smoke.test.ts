@@ -225,7 +225,7 @@ const handlers = vi.hoisted(() => new Map<string, (payload: unknown) => void>())
 /** The chat service, as core would answer it: its settings, whether this folder allowed the server, and what a send
  *  does. `hold` keeps an answer running until Stop, the way a slow model does. */
 const chatStub = vi.hoisted(() => {
-  const unset = { baseUrl: '', model: '', useTools: true, notesPerSearch: 8, rerankBaseUrl: '', rerankModel: '' }
+  const unset = { baseUrl: '', model: '', useTools: true, notesPerSearch: 8, rerankBaseUrl: '', rerankModel: '', maxRounds: 24, writes: 'ask' }
   return {
     unset,
     status: { settings: { ...unset }, chatTokenSaved: false, rerankTokenSaved: false, ready: false, secretError: null as string | null },
@@ -238,6 +238,11 @@ const chatStub = vi.hoisted(() => {
     saved: [] as Record<string, unknown>[],
     tokens: [] as Record<string, unknown>[],
     tests: [] as Record<string, unknown>[],
+    approvals: [] as Record<string, unknown>[],
+    /** What `chat_send` streams before it answers; tests that need tool steps or approvals set their own. */
+    script: null as null | ((emit: (event: unknown) => void) => Promise<unknown>),
+    shared: { shared: false, sharedSaved: false, secretError: null as string | null },
+    okf: [] as Record<string, unknown>[],
     stops: 0,
     resets: 0,
     warms: 0,
@@ -684,6 +689,7 @@ vi.mock('@tauri-apps/api/core', () => ({
         }
         if (chatStub.fail) return Promise.reject(chatStub.fail)
         const emit = handlers.get('chat://event')
+        if (chatStub.script) return chatStub.script((event) => emit?.(event))
         emit?.({ type: 'step', text: 'searched “inbox” · 1 note' })
         emit?.({ type: 'text', text: 'It is in ' })
         if (chatStub.hold) {
@@ -704,6 +710,33 @@ vi.mock('@tauri-apps/api/core', () => ({
       case 'chat_warm':
         chatStub.warms += 1
         return Promise.resolve()
+      case 'chat_approve':
+        chatStub.approvals.push({ ...args })
+        return Promise.resolve(true)
+      case 'tokens_status':
+        return Promise.resolve(structuredClone(chatStub.shared))
+      case 'tokens_set_shared':
+        chatStub.shared = { ...chatStub.shared, shared: Boolean((args as { on: boolean }).on) }
+        return Promise.resolve(structuredClone(chatStub.shared))
+      case 'tokens_set_shared_token':
+        chatStub.tokens.push({ slot: 'shared', token: (args as { token: string | null }).token })
+        chatStub.shared = { ...chatStub.shared, sharedSaved: Boolean((args as { token: string | null }).token) }
+        return Promise.resolve(structuredClone(chatStub.shared))
+      case 'okf_convert':
+        chatStub.okf.push({ ...args })
+        return Promise.resolve({
+          text: '---\ntype: Idea\ntitle: Inbox\n---\n\n# Inbox\n',
+          model: 'qwen3',
+          cut: false,
+          check: { errors: [], warnings: [] },
+        })
+      case 'okf_verify': {
+        const { text, reviewer } = args as { text: string; reviewer: string }
+        chatStub.okf.push({ verify: reviewer })
+        return Promise.resolve(text.replace(/\n---\n/, `\nverified: { by: "human:${reviewer}", at: "2026-12-08T12:00:00Z" }\n---\n`))
+      }
+      case 'okf_cancel':
+        return Promise.resolve(false)
       case 'embed_server_status':
       case 'embed_server_save':
       case 'embed_server_set_token':
@@ -758,9 +791,18 @@ vi.mock('@tauri-apps/api/window', () => ({
 }))
 
 vi.mock('@tauri-apps/api/event', () => ({
+  // Several parts of the window may listen to one event (the window and the chat panel both hear `chat://event`), so
+  // `handlers` holds one function per event that calls every listener still subscribed.
   listen: async (event: string, handler: (envelope: { payload: unknown }) => void) => {
-    handlers.set(event, (payload) => handler({ payload }))
-    return () => {}
+    type Dispatch = ((payload: unknown) => void) & { all: Set<(payload: unknown) => void> }
+    const mine = (payload: unknown) => handler({ payload })
+    const all = (handlers.get(event) as Dispatch | undefined)?.all ?? new Set<(payload: unknown) => void>()
+    all.add(mine)
+    const dispatch: Dispatch = Object.assign((payload: unknown) => [...all].forEach((h) => h(payload)), { all })
+    handlers.set(event, dispatch)
+    return () => {
+      all.delete(mine)
+    }
   },
 }))
 vi.mock('@tauri-apps/plugin-dialog', () => ({
@@ -1017,6 +1059,10 @@ describe('the window mounts', () => {
     chatStub.saved.length = 0
     chatStub.tokens.length = 0
     chatStub.tests.length = 0
+    chatStub.approvals.length = 0
+    chatStub.okf.length = 0
+    chatStub.script = null
+    chatStub.shared = { shared: false, sharedSaved: false, secretError: null }
     chatStub.stops = 0
     chatStub.resets = 0
     chatStub.warms = 0
@@ -1059,7 +1105,7 @@ describe('the window mounts', () => {
     ingest({ indexed: { ...scanReport, elapsed_ms: 412 } })
 
     await vi.waitFor(() => expect(markerWords()).not.toContain('not indexed yet'))
-    expect(document.querySelector('[title="embedded"]'), 'the marker should say embedded by now').not.toBeNull()
+    expect(document.querySelector('.tree .marker[title^="embedded"]'), 'the marker should say embedded by now').not.toBeNull()
     expect(commands).toContain('list_vault')
   })
 
@@ -1162,6 +1208,13 @@ describe('the window mounts', () => {
     if (!document.querySelector('[data-testid="settings"]')) {
       ;(document.querySelector('button[aria-label="Settings"]') as HTMLButtonElement).click()
     }
+    // One section at a time: the download lives in Local models.
+    const nav = await vi.waitFor(() => {
+      const el = document.querySelector('[data-testid="settings-nav-models"]') as HTMLButtonElement | null
+      expect(el).not.toBeNull()
+      return el!
+    }, { timeout: 2000 })
+    nav.click()
     const button = await vi.waitFor(() => {
       const el = document.querySelector('[data-testid="model-embedding-download"]') as HTMLButtonElement | null
       expect(el, 'the Models section offers the download').not.toBeNull()
@@ -1816,6 +1869,8 @@ describe('the window mounts', () => {
 
     // And the technical reading is one click away rather than gone: Settings still names the key and the line.
     ;(document.querySelector('button[aria-label="Settings"]') as HTMLButtonElement).click()
+    await vi.waitFor(() => expect(document.querySelector('[data-testid="settings-nav-models"]')).not.toBeNull(), { timeout: 2000 })
+    ;(document.querySelector('[data-testid="settings-nav-models"]') as HTMLButtonElement).click()
     const panel = await vi.waitFor(() => {
       const el = document.querySelector('[data-testid="settings-embeddings"]')
       expect(el).not.toBeNull()
@@ -2176,6 +2231,8 @@ describe('the window mounts', () => {
 
     // Where it *is* still readable: the settings panel, which somebody opens precisely to ask what the state is.
     ;(document.querySelector('button[aria-label="Settings"]') as HTMLButtonElement).click()
+    await vi.waitFor(() => expect(document.querySelector('[data-testid="settings-nav-models"]')).not.toBeNull(), { timeout: 2000 })
+    ;(document.querySelector('[data-testid="settings-nav-models"]') as HTMLButtonElement).click()
     const panel = await vi.waitFor(() => {
       const el = document.querySelector('[data-testid="settings-embeddings"]')
       expect(el, 'the panel answers the question the card no longer needs to').not.toBeNull()
@@ -4307,13 +4364,17 @@ describe('the window mounts', () => {
       expect(errors).toEqual([])
     })
 
-    it('tests the server, fills in the width, saves the token apart, and only then offers to use it', async () => {
+    it('tests the server, fills in the width, keeps the token apart, and uses it on Save', async () => {
+      // The report this answers: the server was saved, never switched on, and the window kept saying the embedding
+      // model was not downloaded. Saving with "use this server" ticked is now what switches it on.
       scenario.current = 'vault'
       const { errors } = await start()
       document.body.dispatchEvent(new KeyboardEvent('keydown', { key: ',', ctrlKey: true, bubbles: true }))
-      await vi.waitFor(() => expect(q('model-server')).not.toBeNull(), { timeout: 2000 })
+      await vi.waitFor(() => expect(q('settings-nav-endpoints')).not.toBeNull(), { timeout: 2000 })
+      q('settings-nav-endpoints')!.click()
+      mounted?.flush()
       await vi.waitFor(() => expect(q('server-base-url')).not.toBeNull())
-      expect(q('server-use'), 'nothing to use before it is set up').toBeNull()
+      expect((q('server-use') as HTMLInputElement).checked, 'a server nobody set up yet starts ticked').toBe(true)
 
       type('server-base-url', 'http://box.lan:8080/v1')
       type('server-model', 'qwen3-embedding')
@@ -4324,21 +4385,57 @@ describe('the window mounts', () => {
       const test = serverStub.calls.find((c) => c.cmd === 'embed_server_test')!
       expect(test.args).toEqual({ base: 'http://box.lan:8080/v1', model: 'qwen3-embedding', token: 's3cret' })
 
-      q('server-save')!.click()
+      q('endpoints-save')!.click()
       mounted?.flush()
-      await vi.waitFor(() => expect(serverStub.calls.map((c) => c.cmd)).toContain('embed_server_set_token'))
+      await vi.waitFor(() => expect(serverStub.calls.map((c) => c.cmd)).toContain('embed_server_use'))
       const saved = serverStub.calls.find((c) => c.cmd === 'embed_server_save')!
       expect(saved.args.settings).toEqual({ baseUrl: 'http://box.lan:8080/v1', model: 'qwen3-embedding', dim: 1024, prefixDoc: '', prefixQuery: '' })
       expect(JSON.stringify(saved.args), 'the token never travels with the settings').not.toContain('s3cret')
-
-      await vi.waitFor(() => expect(q('server-use')).not.toBeNull())
-      q('server-use')!.click()
-      await vi.waitFor(() => expect(q('server-state')?.textContent).toContain('not been allowed yet'))
+      expect(serverStub.calls.find((c) => c.cmd === 'embed_server_set_token')?.args).toEqual({ token: 's3cret' })
       expect(serverStub.calls.find((c) => c.cmd === 'embed_server_use')?.args).toEqual({ on: true })
+
+      // Switched on, and the folder is asked right there, naming the host, before any note goes to it.
+      const ask = await vi.waitFor(() => {
+        expect(q('server-allow-card')).not.toBeNull()
+        return q('server-allow-card')!
+      })
+      expect(ask.textContent).toContain('box.lan:8080 (on your network)')
+      expect(serverStub.calls.map((c) => c.cmd)).not.toContain('embed_server_allow')
+      q('server-allow')!.click()
+      await vi.waitFor(() => expect(serverStub.calls.map((c) => c.cmd)).toContain('embed_server_allow'))
+      await vi.waitFor(() => expect(q('server-state')?.textContent).toContain('In use'))
+      expect(errors).toEqual([])
+    })
+
+    it('offers the server that is set up, not a download, when meaning search is off', async () => {
+      serverStub.view = {
+        ...serverStub.fresh(),
+        settings: { baseUrl: 'https://api.example.com/v1', model: 'qwen3-embedding', dim: 1024, prefixDoc: '', prefixQuery: '' },
+        ready: true,
+        host: 'api.example.com',
+        place: 'internet',
+      }
+      scenario.current = 'vault'
+      incompleteSettings.current = true
+      const { errors } = await start()
+      await vi.waitFor(() => expect(document.querySelector('.tree')).not.toBeNull(), { timeout: 2000 })
+      ingest({ disabled: { key: 'embeddings.provider', modelId: null, hint: null } })
+
+      const card = await vi.waitFor(() => {
+        expect(q('consent-card')).not.toBeNull()
+        return q('consent-card')!
+      }, { timeout: 2000 })
+      expect(card.textContent).toContain('an embedding server is set up (qwen3-embedding at api.example.com (on the internet))')
+      expect(card.textContent).not.toContain('not downloaded')
+      expect(document.querySelector('.side')?.textContent, 'the sidebar names the need, not "Needs your answer"').toContain('Embedding server not in use')
+
+      q('consent-use-server')!.click()
+      await vi.waitFor(() => expect(serverStub.calls.map((c) => c.cmd)).toContain('embed_server_allow'))
+      expect(serverStub.calls.find((c) => c.cmd === 'embed_server_use')?.args).toEqual({ on: true })
+      await vi.waitFor(() => expect(document.querySelector('.side')?.textContent).not.toContain('Embedding server not in use'))
       expect(errors).toEqual([])
     })
   })
-
   describe('the chat', () => {
     const q = (id: string) => document.querySelector(`[data-testid="${id}"]`) as HTMLElement | null
     const ctrlL = () => {
@@ -4394,7 +4491,7 @@ describe('the window mounts', () => {
       })
       expect((q('chat-input') as HTMLTextAreaElement).disabled).toBe(true)
       ;(setup.querySelector('button') as HTMLButtonElement).click()
-      await vi.waitFor(() => expect(q('settings-chat')).not.toBeNull())
+      await vi.waitFor(() => expect(q('settings-endpoints')).not.toBeNull())
     })
 
     it('asks before any note text leaves, then streams the answer with the notes it used', async () => {
@@ -4463,7 +4560,7 @@ describe('the window mounts', () => {
       chatStub.fail = { kind: 'unauthorized', message: 'The server refused the token' }
       await openVaultWithChat()
       await ask('Hello?')
-      await vi.waitFor(() => expect(q('chat-error')?.textContent).toBe('The server refused the token. Check the token in Settings → Chat.'))
+      await vi.waitFor(() => expect(q('chat-error')?.textContent).toBe('The server refused the token. Check the token in Settings → Endpoints.'))
     })
 
     it('starts over on New chat', async () => {
@@ -4498,13 +4595,47 @@ describe('the window mounts', () => {
       await vi.waitFor(() => expect(q('chat-panel')).not.toBeNull())
     })
 
+    it('stops an answer when the panel is closed, so no change waits for a question nobody can see', async () => {
+      ready()
+      chatStub.allowed = true
+      chatStub.hold = true
+      await openVaultWithChat()
+      await ask('Slow one')
+      await vi.waitFor(() => expect(q('chat-stop')).not.toBeNull())
+      ctrlL()
+      expect(q('chat-panel')).toBeNull()
+      await vi.waitFor(() => expect(chatStub.stops).toBe(1))
+    })
+
+    it('keeps the shared token safe while a switch to one token each is not saved yet', async () => {
+      chatStub.shared = { shared: true, sharedSaved: true, secretError: null }
+      chatStub.status = { ...chatStub.status, chatTokenSaved: true }
+      scenario.current = 'vault'
+      await start()
+      await vi.waitFor(() => expect(document.querySelector('.tree')).not.toBeNull(), { timeout: 2000 })
+      runCommand('settings')
+      await vi.waitFor(() => expect(q('settings-nav-endpoints')).not.toBeNull())
+      q('settings-nav-endpoints')!.click()
+      mounted?.flush()
+      await vi.waitFor(() => expect(q('token-mode-each')).not.toBeNull())
+      const each = q('token-mode-each') as HTMLInputElement
+      each.checked = true
+      each.dispatchEvent(new Event('change', { bubbles: true }))
+      mounted?.flush()
+      expect(q('chat-token'), 'a field for the endpoint’s own token').not.toBeNull()
+      expect(q('chat-token-remove'), 'no Remove that would reach the shared token').toBeNull()
+    })
+
     it('saves the server in Settings, keeps the token out of the window, and tests the connection', async () => {
       scenario.current = 'vault'
       await start()
       await vi.waitFor(() => expect(document.querySelector('.tree')).not.toBeNull(), { timeout: 2000 })
       runCommand('settings')
+      await vi.waitFor(() => expect(q('settings-nav-endpoints')).not.toBeNull())
+      q('settings-nav-endpoints')!.click()
+      mounted?.flush()
       const section = await vi.waitFor(() => {
-        const found = q('settings-chat')
+        const found = q('settings-endpoints')
         expect(found?.querySelector('[data-testid="chat-base-url"]')).not.toBeNull()
         return found!
       })
@@ -4523,14 +4654,141 @@ describe('the window mounts', () => {
 
       type('chat-model', 'qwen3')
       mounted?.flush()
-      ;(section.querySelector('[data-testid="chat-save"]') as HTMLButtonElement).click()
-      await vi.waitFor(() => expect(section.querySelector('[data-testid="chat-saved"]')).not.toBeNull())
-      expect(chatStub.saved[0]).toMatchObject({ baseUrl: 'http://localhost:1234/v1', model: 'qwen3', useTools: true })
+      ;(section.querySelector('[data-testid="endpoints-save"]') as HTMLButtonElement).click()
+      await vi.waitFor(() => expect(section.querySelector('[data-testid="endpoints-saved"]')).not.toBeNull())
+      expect(chatStub.saved[0]).toMatchObject({ baseUrl: 'http://localhost:1234/v1', model: 'qwen3', useTools: true, writes: 'ask' })
       expect(chatStub.tokens).toEqual([{ slot: 'chat', token: 'sk-local' }])
       expect((section.querySelector('[data-testid="chat-token"]') as HTMLInputElement).value).toBe('')
       expect(section.querySelector('[data-testid="chat-token-saved"]')?.textContent).toBe('A token is saved.')
       expect(document.body.innerHTML).not.toContain('sk-local')
     })
-  })
 
+    it('can use one token for every endpoint', async () => {
+      scenario.current = 'vault'
+      await start()
+      await vi.waitFor(() => expect(document.querySelector('.tree')).not.toBeNull(), { timeout: 2000 })
+      runCommand('settings')
+      await vi.waitFor(() => expect(q('settings-nav-endpoints')).not.toBeNull())
+      q('settings-nav-endpoints')!.click()
+      mounted?.flush()
+      await vi.waitFor(() => expect(q('token-mode-shared')).not.toBeNull())
+      expect(q('server-token'), 'one field per endpoint until asked otherwise').not.toBeNull()
+
+      const shared = q('token-mode-shared') as HTMLInputElement
+      shared.checked = true
+      shared.dispatchEvent(new Event('change', { bubbles: true }))
+      mounted?.flush()
+      expect(q('chat-token'), 'the per-endpoint fields go away').toBeNull()
+      const field = q('shared-token') as HTMLInputElement
+      field.value = 'one-for-all'
+      field.dispatchEvent(new Event('input', { bubbles: true }))
+      mounted?.flush()
+      q('endpoints-save')!.click()
+      await vi.waitFor(() => expect(q('shared-token-saved')).not.toBeNull())
+      expect(chatStub.shared.shared).toBe(true)
+      expect(chatStub.tokens).toEqual([{ slot: 'shared', token: 'one-for-all' }])
+      expect(document.body.innerHTML).not.toContain('one-for-all')
+    })
+
+    it('keeps a spinner and a clock on screen while the model works, and asks before it changes a note', async () => {
+      ready()
+      chatStub.allowed = true
+      let finish: (() => void) | null = null
+      chatStub.script = (emit) => {
+        emit({ type: 'text', text: 'I will look at the file first.' })
+        emit({ type: 'step', text: 'read Notes.md' })
+        emit({ type: 'approval', text: { id: 7, action: 'create', path: 'ideas/garden.md', summary: 'create ideas/garden.md', removed: null, added: '# Garden' } })
+        return new Promise((resolve) => {
+          finish = () => {
+            emit({ type: 'changed', text: 'ideas/garden.md' })
+            resolve({ text: 'Done.', used: ['Notes.md'], changed: ['ideas/garden.md'], toolsRefused: false })
+          }
+        })
+      }
+      await openVaultWithChat()
+      await ask('Sort my notes')
+
+      // Between steps nothing streams: the panel still says it is working, and the steps stay open to read.
+      await vi.waitFor(() => expect(q('chat-working')?.textContent).toContain('Thinking'))
+      expect(q('chat-busy'), 'the header says it too').not.toBeNull()
+      expect((q('chat-steps') as HTMLDetailsElement).open).toBe(true)
+
+      const card = await vi.waitFor(() => {
+        expect(q('chat-approval')).not.toBeNull()
+        return q('chat-approval')!
+      })
+      expect(card.textContent).toContain('Create ideas/garden.md?')
+      expect(card.textContent).toContain('# Garden')
+      q('chat-approve')!.click()
+      await vi.waitFor(() => expect(chatStub.approvals).toEqual([{ id: 7, allow: true, all: false }]))
+      await vi.waitFor(() => expect(q('chat-approval')?.dataset.answer).toBe('allowed'))
+
+      const listsBefore = commands.filter((c) => c === 'list_vault').length
+      finish!()
+      await vi.waitFor(() => expect(q('chat-changed')).not.toBeNull())
+      expect(q('chat-working'), 'the indicator goes when the answer is done').toBeNull()
+      expect(q('chat-busy')).toBeNull()
+      // The model's write never comes back as an outside change, so the chat's own event re-lists the tree.
+      await vi.waitFor(() => expect(commands.filter((c) => c === 'list_vault').length).toBeGreaterThan(listsBefore))
+    })  })
+
+  describe('converting a note to OKF', () => {
+    const q = (id: string) => document.querySelector(`[data-testid="${id}"]`) as HTMLElement | null
+
+    it('asks before the note leaves, shows both versions, and replaces the note only when told', async () => {
+      localStorage.removeItem('jott.okfReviewer')
+      chatStub.status = {
+        ...chatStub.status,
+        settings: { ...chatStub.unset, baseUrl: 'https://api.example.com/v1', model: 'qwen3' },
+        ready: true,
+        host: 'api.example.com',
+        place: 'internet',
+      } as typeof chatStub.status
+      scenario.current = 'vault'
+      const { errors } = await start()
+      await vi.waitFor(() => expect(document.querySelector('.tree')).not.toBeNull(), { timeout: 2000 })
+      expect(q('convert-okf'), 'no note, no button').toBeNull()
+      ;(document.querySelector('.tree button[data-kind="Note"]') as HTMLButtonElement).click()
+      await vi.waitFor(() => expect(q('note-name')).not.toBeNull())
+      const rel = (document.querySelector('.tree button[data-kind="Note"]') as HTMLElement).dataset.rel!
+
+      q('convert-okf')!.click()
+      const confirm = await vi.waitFor(() => {
+        expect(q('okf-confirm-text')).not.toBeNull()
+        return q('okf-confirm-text')!
+      })
+      expect(confirm.textContent).toContain('to qwen3 at api.example.com (on the internet)')
+      expect(chatStub.okf, 'nothing is sent before Convert').toEqual([])
+
+      await vi.waitFor(() => expect((q('okf-convert') as HTMLButtonElement).disabled).toBe(false))
+      q('okf-convert')!.click()
+      await vi.waitFor(() => expect((q('okf-after') as HTMLTextAreaElement | null)?.value).toContain('type: Idea'))
+      expect(chatStub.okf[0]).toMatchObject({ rel, files: expect.arrayContaining([rel]) })
+      expect(commands.filter((c) => c === 'save_note'), 'reviewing writes nothing').toEqual([])
+
+      // The person's edits are what gets accepted, and accepting needs both a stated id and the confirmation.
+      const after = q('okf-after') as HTMLTextAreaElement
+      after.value = after.value.replace('# Inbox', '# Inbox, checked')
+      after.dispatchEvent(new Event('input', { bubbles: true }))
+      mounted?.flush()
+      expect((q('okf-accept') as HTMLButtonElement).disabled, 'nothing to accept before the review is confirmed').toBe(true)
+      const checkbox = q('okf-checked') as HTMLInputElement
+      checkbox.checked = true
+      checkbox.dispatchEvent(new Event('change', { bubbles: true }))
+      mounted?.flush()
+      expect((q('okf-reviewer') as HTMLInputElement).value, 'the id is never guessed from the computer').toBe('')
+      expect((q('okf-accept') as HTMLButtonElement).disabled, 'and not without saying who reviewed it').toBe(true)
+      const who = q('okf-reviewer') as HTMLInputElement
+      who.value = 'crute'
+      who.dispatchEvent(new Event('input', { bubbles: true }))
+      mounted?.flush()
+
+      q('okf-accept')!.click()
+      await vi.waitFor(() => expect(q('okf-dialog')).toBeNull())
+      expect(chatStub.okf).toContainEqual({ verify: 'crute' })
+      expect(commands).toContain('save_note')
+      expect(localStorage.getItem('jott.okfReviewer'), 'what the person typed is remembered for next time').toBe('crute')
+      expect(errors).toEqual([])
+    })
+  })
 })

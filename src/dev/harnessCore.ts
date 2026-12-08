@@ -403,15 +403,27 @@ function harnessOpenToday(today: string): TodayOutcome {
  *  first message from a folder asks first, as core does. */
 const fakeChat = {
   status: {
-    settings: { baseUrl: 'http://localhost:1234/v1', model: 'qwen3-8b', useTools: true, notesPerSearch: 8, rerankBaseUrl: '', rerankModel: '' },
+    settings: {
+      baseUrl: 'http://localhost:1234/v1',
+      model: 'qwen3-8b',
+      useTools: true,
+      notesPerSearch: 8,
+      rerankBaseUrl: '',
+      rerankModel: '',
+      maxRounds: 24,
+      writes: 'ask',
+    },
     chatTokenSaved: false,
     rerankTokenSaved: false,
     ready: true,
+    host: 'localhost:1234',
+    place: 'thisComputer',
     secretError: null,
   } as ChatStatus,
   allowed: false,
   timers: [] as ReturnType<typeof setTimeout>[],
   stop: null as (() => void) | null,
+  tokens: { shared: false, sharedSaved: false, secretError: null as string | null },
 }
 
 /** The embedding server row, faked: nothing set up, on an np that could use one. */
@@ -427,6 +439,11 @@ const fakeServer = {
     allowedHere: false,
     npSupports: true,
   } as EmbedServerView,
+}
+
+/** A note's name without its folder or `.md`, for the harness's fake OKF title. */
+function displayTitle(rel: string): string {
+  return rel.slice(rel.lastIndexOf('/') + 1).replace(/\.md$/i, '')
 }
 
 function chatAnswer(question: string): Promise<ChatTurn> {
@@ -704,6 +721,35 @@ export async function invoke<T>(cmd: string, args: Record<string, unknown> = {})
         return null
       case 'chat_reset':
         return null
+      case 'chat_approve':
+        return true
+      case 'tokens_status':
+        return fakeChat.tokens
+      case 'tokens_set_shared':
+        fakeChat.tokens = { ...fakeChat.tokens, shared: Boolean(args.on) }
+        return fakeChat.tokens
+      case 'tokens_set_shared_token':
+        fakeChat.tokens = { ...fakeChat.tokens, sharedSaved: Boolean(args.token) }
+        return fakeChat.tokens
+      case 'okf_convert': {
+        const title = displayTitle(String(args.rel ?? 'note.md'))
+        const body = String(args.text ?? '').replace(/^---\n[\s\S]*?\n---\n/, '')
+        const at = new Date().toISOString().replace(/\.\d+Z$/, 'Z')
+        // Like a small model would: the first line goes missing, so the review has something to mark.
+        const kept = body.trim().split('\n').slice(1).join('\n')
+        return {
+          text: `---\ntype: Note\ntitle: "${title}"\ndescription: ${title}, converted in the harness.\ntags: [harness]\ngenerated: { by: "jott/${fakeChat.status.settings.model}", at: "${at}" }\n---\n\n${kept}\n`,
+          model: fakeChat.status.settings.model,
+          cut: false,
+          check: { errors: [], warnings: [] },
+        }
+      }
+      case 'okf_verify': {
+        const at = new Date().toISOString().replace(/\.\d+Z$/, 'Z')
+        return String(args.text).replace(/\n---\n/, `\nverified: { by: "human:${String(args.reviewer).trim()}", at: "${at}" }\n---\n`)
+      }
+      case 'okf_cancel':
+        return false
       case 'embed_server_status':
         return fakeServer.view
       case 'embed_server_save': {
