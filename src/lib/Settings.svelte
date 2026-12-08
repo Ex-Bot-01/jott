@@ -15,7 +15,7 @@
   import type { HistoryAction } from './history'
   import HistorySection from './HistorySection.svelte'
   import ChatSection from './ChatSection.svelte'
-  import EmbedServerSection from './EmbedServerSection.svelte'
+  import EndpointsSection from './EndpointsSection.svelte'
   import About from './About.svelte'
   import type { AboutInfo } from './ipc'
   import { openUrl } from '@tauri-apps/plugin-opener'
@@ -51,6 +51,8 @@
     aboutLoading = false,
     onDiagnostics,
     section = null,
+    folderName = null,
+    onendpointschanged = () => {},
     onClose,
   }: {
     mode: SearchMode
@@ -89,24 +91,30 @@
     onDiagnostics?: () => void
     /** The section to show first, e.g. `about` when the panel was opened as About. */
     section?: string | null
+    /** The open folder's name, for the endpoint sentences that say where its notes would go. */
+    folderName?: string | null
+    /** Endpoints were saved: the window re-reads what depends on them. */
+    onendpointschanged?: () => void
     onClose: () => void
   } = $props()
 
   const SECTIONS = [
+    { id: 'endpoints', label: 'Endpoints' },
     { id: 'search', label: 'Search' },
-    { id: 'models', label: 'Models' },
-    { id: 'ranking', label: 'Reranking' },
-    { id: 'embeddings', label: 'Embeddings' },
+    { id: 'models', label: 'Local models' },
     { id: 'chat', label: 'Chat' },
     { id: 'versions', label: 'Versions' },
     { id: 'about', label: 'About' },
   ]
+  /** Names other parts of the window still open the panel with, from before sections were merged. */
+  const ALIASES: Record<string, string> = { ranking: 'search', embeddings: 'models' }
   let current = $state('search')
   let body = $state<HTMLElement | undefined>()
 
+  /** One section at a time, so each one has the whole panel rather than a share of one long scroll. */
   function show(id: string) {
-    current = id
-    body?.querySelector(`[data-section="${id}"]`)?.scrollIntoView?.({ block: 'start' })
+    current = ALIASES[id] ?? id
+    if (body) body.scrollTop = 0
   }
 
   $effect(() => {
@@ -190,6 +198,13 @@
   </nav>
   <div class="body" bind:this={body}>
 
+  {#if current === 'endpoints'}
+    <div data-section="endpoints">
+      <EndpointsSection {folderName} onchanged={onendpointschanged} />
+    </div>
+  {/if}
+
+  {#if current === 'search'}
   <fieldset data-section="search">
     <legend>How search matches</legend>
     {#each MODES as choice (choice)}
@@ -215,59 +230,6 @@
     </label>
   </fieldset>
 
-  <fieldset data-testid="settings-models" data-section="models">
-    <legend>Models</legend>
-    <p class="quiet">
-      Both run on this computer, and neither is downloaded until you press its button. Each is stored with this folder’s
-      index by note-processor. The embedding model can also come from a server you run, below.
-    </p>
-    {#each modelRows as row (row.which)}
-      <div class="model" data-testid="model-{row.which}" data-ready={row.ready}>
-        <div class="model-head">
-          <b>{row.title}</b>
-          {#if row.action !== null}
-            <button
-              type="button"
-              class:primary={row.action === 'download' && row.which === 'embedding'}
-              data-testid="model-{row.which}-{row.action}"
-              onclick={() => act(row)}>{ACTION_WORDS[row.action]}</button
-            >
-          {/if}
-        </div>
-        <p class="quiet">{row.role}</p>
-        <p data-testid="model-{row.which}-state">{row.state}</p>
-        {#if row.progress}
-          {#if row.progress.total}
-            <progress value={row.progress.done} max={row.progress.total}></progress>
-          {:else}
-            <progress></progress>
-          {/if}
-        {/if}
-      </div>
-    {/each}
-    <EmbedServerSection />
-    {#if reranker && reranker.supported && reranker.present !== true && reranker.busy === null}
-      <details class="advanced" open={reranker.error !== null}>
-        <summary>Download the ranking model with your browser instead</summary>
-        <!-- The by-hand path, for when note-processor cannot fetch the file itself (a proxy that inspects TLS is the
-             case measured so far). np checks the chosen file against its pinned digest before it accepts it. -->
-        <ol class="lines" data-testid="rerank-manual">
-          {#each manualSteps(reranker) as step}<li>{step}</li>{/each}
-        </ol>
-        <input class="url" readonly value={reranker.manual.url} aria-label="Download address" onfocus={(e) => e.currentTarget.select()} />
-        <p class="quiet digest">SHA-256 {reranker.manual.sha256}</p>
-        <div class="buttons">
-          <button type="button" data-testid="rerank-open-url" onclick={() => void openUrl(reranker.manual.url).catch(() => {})}>
-            Open the download in the browser
-          </button>
-          <button type="button" data-testid="rerank-install" disabled={rerankerInstalling} onclick={onrerankinstall}>
-            Choose the downloaded file…
-          </button>
-        </div>
-      </details>
-    {/if}
-  </fieldset>
-
   <fieldset data-testid="settings-rerank" data-section="ranking">
     <legend>Reranking</legend>
     <label class="prefix">
@@ -280,7 +242,7 @@
     <p class="quiet" data-testid="rerank-status">{rerankSummary.line}</p>
     {#if rerankSummary.manual || rerankSummary.retry}
       <div class="buttons">
-        <button type="button" data-testid="rerank-to-models" onclick={() => show('models')}>Go to Models</button>
+        <button type="button" data-testid="rerank-to-models" onclick={() => show('models')}>Go to Local models</button>
       </div>
     {/if}
     <details class="advanced">
@@ -309,9 +271,67 @@
       </p>
     </details>
   </fieldset>
+  {/if}
+
+  {#if current === 'models'}
+  <fieldset data-testid="settings-models" data-section="models">
+    <legend>Local models</legend>
+    <p class="quiet">
+      Both run on this computer, and neither is downloaded until you press its button. Each is stored with this folder’s
+      index by note-processor.
+    </p>
+    <p class="quiet">
+      Prefer a server for embeddings?
+      <button type="button" class="flat inline" data-testid="models-to-endpoints" onclick={() => show('endpoints')}>Set one up in Endpoints</button>
+    </p>
+    {#each modelRows as row (row.which)}
+      <div class="model" data-testid="model-{row.which}" data-ready={row.ready}>
+        <div class="model-head">
+          <b>{row.title}</b>
+          {#if row.action !== null}
+            <button
+              type="button"
+              class:primary={row.action === 'download' && row.which === 'embedding'}
+              data-testid="model-{row.which}-{row.action}"
+              onclick={() => act(row)}>{ACTION_WORDS[row.action]}</button
+            >
+          {/if}
+        </div>
+        <p class="quiet">{row.role}</p>
+        <p data-testid="model-{row.which}-state">{row.state}</p>
+        {#if row.progress}
+          {#if row.progress.total}
+            <progress value={row.progress.done} max={row.progress.total}></progress>
+          {:else}
+            <progress></progress>
+          {/if}
+        {/if}
+      </div>
+    {/each}
+    {#if reranker && reranker.supported && reranker.present !== true && reranker.busy === null}
+      <details class="advanced" open={reranker.error !== null}>
+        <summary>Download the ranking model with your browser instead</summary>
+        <!-- The by-hand path, for when note-processor cannot fetch the file itself (a proxy that inspects TLS is the
+             case measured so far). np checks the chosen file against its pinned digest before it accepts it. -->
+        <ol class="lines" data-testid="rerank-manual">
+          {#each manualSteps(reranker) as step}<li>{step}</li>{/each}
+        </ol>
+        <input class="url" readonly value={reranker.manual.url} aria-label="Download address" onfocus={(e) => e.currentTarget.select()} />
+        <p class="quiet digest">SHA-256 {reranker.manual.sha256}</p>
+        <div class="buttons">
+          <button type="button" data-testid="rerank-open-url" onclick={() => void openUrl(reranker.manual.url).catch(() => {})}>
+            Open the download in the browser
+          </button>
+          <button type="button" data-testid="rerank-install" disabled={rerankerInstalling} onclick={onrerankinstall}>
+            Choose the downloaded file…
+          </button>
+        </div>
+      </details>
+    {/if}
+  </fieldset>
 
   <fieldset data-section="embeddings">
-    <legend>Embeddings</legend>
+    <legend>What note-processor has recorded</legend>
     {#if embeddingsLines.length > 0}
       <ul class="lines" data-testid="settings-embeddings">
         {#each embeddingsLines as line}<li>{line}</li>{/each}
@@ -337,7 +357,6 @@
       <button type="button" data-testid="copy-embeddings" onclick={() => void copyEmbeddings()}>
         {copied ? 'Copied' : 'Copy these settings'}
       </button>
-      <button type="button" data-testid="embeddings-to-models" onclick={() => show('models')}>Download in Models</button>
       <button
         type="button"
         data-testid="embeddings-revoke"
@@ -349,23 +368,29 @@
       </button>
     </div>
   </fieldset>
+  {/if}
 
-  <div data-section="chat">
-    <ChatSection />
-  </div>
+  {#if current === 'chat'}
+    <div data-section="chat">
+      <ChatSection onendpoints={() => show('endpoints')} />
+    </div>
+  {/if}
 
-  <div data-section="versions">
-    <HistorySection status={history} {vaultOpen} busy={historyBusy} error={historyError} {onhistory} />
-  </div>
+  {#if current === 'versions'}
+    <div data-section="versions">
+      <HistorySection status={history} {vaultOpen} busy={historyBusy} error={historyError} {onhistory} />
+    </div>
+  {/if}
 
+  {#if current === 'about'}
   <fieldset data-section="about">
     <legend>About</legend>
     <About inline info={about} loading={aboutLoading} {onDiagnostics} />
   </fieldset>
+  {/if}
   </div>
   </div>
 </div>
-
 <style>
   .settings-scrim {
     position: fixed;
@@ -376,10 +401,10 @@
 
   .settings {
     position: fixed;
-    inset: 8vh auto auto 50%;
+    inset: 5vh auto auto 50%;
     transform: translateX(-50%);
-    width: min(46rem, 94vw);
-    height: min(40rem, 84vh);
+    width: min(62rem, 96vw);
+    height: min(48rem, 90vh);
     display: flex;
     flex-direction: column;
     background: var(--surface);
@@ -399,7 +424,7 @@
     flex: 1;
     min-height: 0;
     display: grid;
-    grid-template-columns: 11rem 1fr;
+    grid-template-columns: 12rem 1fr;
   }
 
   nav {
@@ -431,7 +456,16 @@
 
   .body {
     overflow-y: auto;
-    padding: 4px 22px 24px;
+    padding: 4px 28px 28px;
+  }
+
+  .inline {
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--accent);
+    font-size: inherit;
+    cursor: pointer;
   }
 
   .settings header {

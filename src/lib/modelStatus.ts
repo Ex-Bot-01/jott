@@ -34,7 +34,7 @@ export type ModelFacts = {
   modelsDirError: string | null
 }
 
-export type DotState = 'active' | 'ready' | 'waiting' | 'off' | 'unknown' | 'other'
+export type DotState = 'active' | 'ready' | 'waiting' | 'off' | 'unknown' | 'other' | 'server'
 
 /**
  * One word per state. Colour cannot carry meaning on its own — a colour-blind tester, a screen reader, and a screenshot
@@ -50,10 +50,13 @@ export const DOT_LABEL: Record<DotState, string> = {
   off: 'embeddings off',
   unknown: 'model state unknown',
   other: 'another provider',
+  server: 'embedding server',
 }
 
 /** `local-model` is the one provider whose weights live in np's models directory — measured, and what `embeddings.enable` writes. */
 const LOCAL_PROVIDER = 'local-model'
+/** What Settings → Endpoints writes when its embedding server is used. */
+const SERVER_PROVIDER = 'openai-compatible'
 
 export function dotState(facts: ModelFacts): DotState {
   // Before anything else: a settings file that will not parse is not a settings file that says "off". It outranks even
@@ -61,6 +64,7 @@ export function dotState(facts: ModelFacts): DotState {
   if (facts.configUnreadable) return 'unknown'
   const provider = facts.provider
   if (provider === null || provider.toLowerCase() === 'none') return 'off'
+  if (provider.toLowerCase() === SERVER_PROVIDER) return 'server'
   if (provider.toLowerCase() !== LOCAL_PROVIDER) return 'other'
   // Order matters: an unanswered question outranks a folder's markers, because "nobody knows" is the fact about np and
   // the markers only say what used to be true.
@@ -101,5 +105,12 @@ export function dotTitle(facts: ModelFacts): string {
     }
     case 'other':
       return `${DOT_LABEL[state]} — this folder embeds through ${facts.provider}, so Jott cannot say what its weights look like. Whether meanings were searched appears with each search result.`
+    case 'server': {
+      const count =
+        facts.embeddedNotes === 0
+          ? 'no note in this folder has vectors yet'
+          : `${facts.embeddedNotes} ${facts.embeddedNotes === 1 ? 'note in this folder has' : 'notes in this folder have'} vectors`
+      return `${DOT_LABEL[state]} — notes are embedded by the server set up in Settings → Endpoints${facts.modelId ? ` (${facts.modelId})` : ''}; ${count}.`
+    }
   }
 }

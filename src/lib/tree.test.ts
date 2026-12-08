@@ -80,8 +80,8 @@ describe('flattenTree', () => {
       new Set(),
     )
     expect(rows.map((r) => [r.marker, r.title])).toEqual([
-      ['·', 'embedded'],
-      ['●', 'indexed · awaiting embedding'],
+      ['·', 'embedded · found by meaning and by words'],
+      ['●', 'not embedded · found by words only'],
       ['○', 'not indexed yet'],
       ['!', 'refused · unreadable'],
     ])

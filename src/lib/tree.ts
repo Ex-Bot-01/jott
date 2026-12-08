@@ -64,10 +64,11 @@ export type MarkerTone = 'embedded' | 'queued' | 'waiting' | 'refused' | 'none'
  * the tooltip, because two dots that differ only in weight read as a rendering glitch. */
 export function markerFor(state: StampState | null): { marker: string; tone: MarkerTone; title: string } {
   if (state === null || state === undefined) return { marker: '', tone: 'none', title: '' }
-  if (state === 'Embedded') return { marker: '·', tone: 'embedded', title: 'embedded' }
+  if (state === 'Embedded') return { marker: '·', tone: 'embedded', title: 'embedded · found by meaning and by words' }
   // Two dots that both said "waiting" — for the index, and to embed — described opposite states, which is how
-  // a tester ended up reporting that the app contradicted itself. The words now say what each state *is*.
-  if (state === 'Indexed') return { marker: '●', tone: 'queued', title: 'indexed · awaiting embedding' }
+  // a tester ended up reporting that the app contradicted itself. The words now say what each state *is*, in terms of
+  // what a search can find.
+  if (state === 'Indexed') return { marker: '●', tone: 'queued', title: 'not embedded · found by words only' }
   // Not "never indexed": `Waiting` also means "changed since np last saw it" (`stamps.rs`). The plan's word
   // for both is *waiting*, and saying more than that would be a claim about history nobody has (§4).
   if (state === 'Waiting') return { marker: '○', tone: 'waiting', title: 'not indexed yet' }

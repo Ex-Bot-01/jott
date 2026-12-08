@@ -19,7 +19,7 @@
   import EmptyState from './lib/EmptyState.svelte'
   import { commandList, type CommandId } from './lib/palette'
   import { loadRecent, pushRecent, renameRecent, saveRecent, whenChanged } from './lib/recent'
-  import { saveWord, statusItem } from './lib/statusItem'
+  import { saveWord, statusItem, needFor, type Need } from './lib/statusItem'
   import {
   actionsFor,
   flattenTree,
@@ -35,10 +35,12 @@
   import type { TreeAction } from './lib/tree'
   import { bareKeyFor, escapeAction, isTypingTarget, shortcutFor } from './lib/shortcuts'
   import ChatPanel from './lib/ChatPanel.svelte'
+  import OkfDialog from './lib/OkfDialog.svelte'
+  import { copyPath } from './lib/okf'
   import { CHAT_DEFAULT, CHAT_WIDTH_KEY, clampChatWidth } from './lib/chat'
   import { searchIsCurrent } from './lib/searchState'
   import { modelReadySentence, statusFor, type Status } from './lib/statusLine'
-  import { cardSentences } from './lib/consentHelp'
+  import { cardOffersServer, cardSentences, serverOffer } from './lib/consentHelp'
   import { createBlocked } from './lib/createHere'
   import { formatsSentence, opensAsText, planNoteName, suggestNoteName } from './lib/noteName'
   import { localDay } from './lib/today'
@@ -88,6 +90,44 @@
   /** np embeds with a server and this folder has not been allowed to send it note text. Asked once per session. */
   let serverAsk = $state<Extract<IngestEvent, { needsServerConsent: unknown }>['needsServerConsent'] | null>(null)
   let serverAllowing = $state(false)
+  /** The embedding server from Settings → Endpoints, as core reports it for the open folder. `null` until asked. */
+  let embedServer = $state<ipc.EmbedServerView | null>(null)
+
+  async function readEmbedServer() {
+    const vault = listing?.vault ?? null
+    try {
+      const view = await ipc.embedServerStatus()
+      if ((listing?.vault ?? null) === vault) embedServer = view
+    } catch {
+      // A core without the command, or no answer: the card falls back to the download sentence.
+    }
+  }
+
+  /** The endpoints changed in Settings, or the server was switched on from a card: everything that read them reads
+   *  again, and a download question the server has answered goes away. */
+  async function afterEndpointsChanged() {
+    await readEmbedServer()
+    if (embedServer?.inUse) {
+      consent = null
+      if (embedServer.allowedHere) serverAsk = null
+    }
+    void readConsentHelp()
+    modelAskedFor = null
+    void askModel()
+  }
+
+  /** The card's and the popover's "Use it for this folder": switch note-processor to the server and allow this
+   *  folder's notes to go to it, in one press, after a sentence that named the host. */
+  async function useServerHere() {
+    serverAllowing = true
+    try {
+      if (!embedServer?.inUse && !(await call(() => ipc.embedServerUse(true)))) return
+      if (await call(() => ipc.embedServerAllow())) serverAsk = null
+      await afterEndpointsChanged()
+    } finally {
+      serverAllowing = false
+    }
+  }
 
   async function allowServer() {
     serverAllowing = true
@@ -96,6 +136,7 @@
     } finally {
       serverAllowing = false
     }
+    void readEmbedServer()
   }
   let npMissing = $state<ipc.NpMissingPayload | null>(null)
   /** One line of what went wrong, in the command's own words (§4). */
@@ -453,6 +494,13 @@
    *  (`actionsFor` answers nothing); the toolbar has to agree with it, or the window offers two opposite answers
    *  about whether a file is touchable — and core's refusal, though correct, arrives only after the click. */
   const selectedIsGenerated = $derived(rows.find((row) => row.rel === selected)?.greyed ?? false)
+  /** The open note's row, wherever it sits in the folder — `rows` holds only what is unfolded, so it is flattened from
+   *  the whole listing for the top bar's embedded/indexed chip. */
+  const selectedRow = $derived(
+    selected === null ? null : (flattenTree((listing?.nodes ?? []).filter((n) => n.rel === selected), new Set()).at(0) ?? null),
+  )
+  /** The note being converted to OKF, while its dialog is open. */
+  let okfFor = $state<string | null>(null)
 
   function actionLabel(action: TreeAction): string {
     switch (action) {
@@ -490,6 +538,7 @@
       lastRefusal = null
       consentOutcome = null
       serverAsk = null
+      embedServer = null
       prefixOnce = false
       // The offer named one folder's model and one folder's waiting count. Carried across, the banner beside a second
       // folder quotes a `models.list` that was asked about the first.
@@ -526,6 +575,7 @@
     void askModel()
     void askReranker()
     void askEmbedding()
+    void readEmbedServer()
   }
 
   async function openRecent(folder: string) {
@@ -763,8 +813,42 @@
     consentHelp !== null && consentHelp.gap !== 'providerOther' && consentHelp.gap !== 'configUnreadable',
   )
 
-  const cardFacts = $derived(consentHelp ? { help: consentHelp, refusal: lastRefusal, outcome: consentOutcome } : null)
+  const cardFacts = $derived(
+    consentHelp
+      ? {
+          help: consentHelp,
+          refusal: lastRefusal,
+          outcome: consentOutcome,
+          server: embedServer
+            ? { ready: embedServer.ready, inUse: embedServer.inUse, host: embedServer.host, place: embedServer.place, model: embedServer.settings.model }
+            : null,
+        }
+      : null,
+  )
   const cardLines = $derived(cardFacts ? cardSentences(cardFacts) : [])
+  /** The card's way forward is the embedding server that is already set up, not a download. */
+  const cardUsesServer = $derived(cardFacts !== null && cardOffersServer(cardFacts))
+
+  /** What the folder needs from the person, if anything: the words at the foot of the sidebar and the popover's button. */
+  const need = $derived<Need | null>(
+    listing === null
+      ? null
+      : needFor({
+          serverAsk: serverAsk ? { host: serverAsk.host ?? null } : null,
+          serverReady: embedServer?.ready ?? false,
+          serverHost: embedServer?.host ?? null,
+          serverInUse: embedServer?.inUse ?? false,
+          modelAsked: consent !== null,
+          cardShown: cardLines.length > 0,
+        }),
+  )
+
+  function answerNeed(action: Need['action']) {
+    statusOpen = false
+    if (action === 'allowServer') void allowServer()
+    else if (action === 'useServer') void useServerHere()
+    else void openSettings(action === 'models' ? 'models' : 'endpoints')
+  }
 
   async function readConsentHelp() {
     // The panel distinguishes "still reading" from "read, and there is nothing to say": the two looked identical, and
@@ -921,7 +1005,7 @@
           settingsOpen: showSettings,
           aboutOpen: false,
           // Both kinds of asking count: a rename dialog and the trash confirmation are dismissed the same way.
-          dialogOpen: dialog !== null || confirmDelete !== null || showVersions,
+          dialogOpen: dialog !== null || confirmDelete !== null || showVersions || okfFor !== null,
           drawerOpen: showDiagnostics,
           noteOpen: selected !== null,
           typing: isTypingTarget(event.target),
@@ -940,6 +1024,7 @@
           confirmDelete = null
           dialogSaid = null
           showVersions = false
+          // The OKF dialog answers Escape itself: a review holds edits that a stray key must not throw away.
         } else if (step === 'drawer') showDiagnostics = false
         else if (step === 'note') closeNote()
         return
@@ -1200,6 +1285,55 @@
       return
     }
     await refresh()
+  }
+
+  /** The chat model wrote a note. Our own writes never come back as an outside change (`SelfWrites`), so the chat says
+   *  so itself: the open note reloads the way an outside edit does, and the tree is listed again for new notes. */
+  async function onChatChanged(rel: string) {
+    if (rel === selected) await onVaultChanged(rel)
+    scheduleRelist()
+  }
+
+  /** The text Convert to OKF sends: the note as it is on disk, after unsaved typing has been saved, so what the
+   *  model converts is what the person sees. */
+  async function okfText(rel: string): Promise<string> {
+    if (rel === selected && editorPhase === 'conflict') {
+      // Unsaved typing over a file that changed on disk: sending either would lose the other, so neither is sent.
+      throw new Error('This note changed on disk while you had unsaved changes. Resolve that in the editor first, then convert it.')
+    }
+    if (rel === selected && (editorPhase === 'dirty' || editorPhase === 'saving')) {
+      saveSignal += 1
+      for (let waited = 0; waited < 5000 && (editorPhase === 'dirty' || editorPhase === 'saving'); waited += 50) {
+        await new Promise((resolve) => setTimeout(resolve, 50))
+      }
+      if (editorPhase === 'dirty' || editorPhase === 'saving' || editorPhase === 'conflict') {
+        throw new Error('The note has changes that could not be saved, so it was not sent. Save it and try again.')
+      }
+    }
+    return (await ipc.readNote(rel)).text
+  }
+
+  /** Replace the note with the converted text the person approved, and show it in the editor at once. */
+  async function applyOkf(rel: string, text: string) {
+    await ipc.saveNote(rel, text)
+    if (rel === selected) {
+      const fresh = await ipc.readNote(rel)
+      note = fresh
+      external = { text: fresh.text, token: ++externalToken }
+      keptRel = null
+    }
+    notice = `${rel} is now an OKF concept, marked as reviewed by you.`
+    scheduleRelist()
+  }
+
+  /** Keep the original and write the converted text beside it. */
+  async function copyOkf(rel: string, text: string) {
+    const to = copyPath(rel, new Set((listing?.nodes ?? []).map((n) => n.rel)))
+    await ipc.createNote(to)
+    await ipc.saveNote(to, text)
+    await refresh()
+    await openNote(to)
+    notice = `Saved the reviewed OKF version as ${to}; ${rel} is unchanged.`
   }
 
   /** Counts up with every request so a late answer can be recognised as late. */
@@ -1700,6 +1834,8 @@
       }
       if ('disabled' in event) void readConsentHelp()
       if ('embedded' in event) {
+        // Vectors were written, so whatever asked about a download has been answered one way or another.
+        consent = null
         const fetched = event.embedded.fetched
         if (fetched) {
           modelReady = fetched
@@ -1737,6 +1873,10 @@
 
     void ipc.onVaultChanged((change) => void onVaultChanged(change.rel))
     void ipc.onNpMissing((payload) => (npMissing = payload))
+    // Heard here rather than in the chat panel, which may be closed while a turn still writes.
+    void ipc.onChatEvent((event) => {
+      if (event.type === 'changed') void onChatChanged(event.text)
+    })
   })
 
 </script>
@@ -1767,7 +1907,7 @@
         npMissing: npMissing !== null,
         status,
         awaitingIndex,
-        needsAnswer: consent !== null || cardLines.length > 0,
+        needs: need?.word ?? null,
       })}
       {status}
       bind:treeHost
@@ -1845,6 +1985,8 @@
       onclose={closeNote}
       {chatOpen}
       onchat={() => setChatOpen(!chatOpen)}
+      stamp={selectedRow && selectedRow.kind === 'Note' ? { tone: selectedRow.tone, title: selectedRow.title } : null}
+      onokf={selected !== null && !selectedIsGenerated && !(note?.readonly ?? false) ? () => (okfFor = selected) : null}
       bind:menuOpen={noteMenuOpen}
     />
 
@@ -1914,6 +2056,8 @@
     {formatsNotice}
     {npMissing}
     vaultOpen={listing !== null}
+    {need}
+    onneed={answerNeed}
     onindex={() => {
       statusOpen = false
       void indexNow()
@@ -1969,7 +2113,12 @@
           {/each}
         </div>
         <span class="buttons">
-          {#if cardCanAllow}
+          {#if cardUsesServer}
+            <button type="button" class="primary" data-testid="consent-use-server" disabled={serverAllowing} onclick={() => void useServerHere()}>
+              Use it for this folder
+            </button>
+            <button type="button" data-testid="consent-endpoints" onclick={() => void openSettings('endpoints')}>Open Endpoints</button>
+          {:else if cardCanAllow}
             <button type="button" class="primary" data-testid="consent-allow" onclick={() => void openSettings('models')}>
               Open Settings → Models
             </button>
@@ -1987,7 +2136,18 @@
         <span class="buttons"><button type="button" onclick={() => void setUpEmbeddings()}>Set up embeddings</button></span>
       </Toast>
     {/if}
-    {#if status?.action === 'consent' && consent}
+    {#if status?.action === 'consent' && consent && embedServer?.ready && !embedServer.inUse && !cardUsesServer}
+      <!-- The queue asked about the local model, but a server is already set up: that is the answer to offer. -->
+      <Toast kind="consent" testid="consent-question">
+        <p>{serverOffer({ ready: true, inUse: false, host: embedServer.host, place: embedServer.place, model: embedServer.settings.model })}</p>
+        <span class="buttons">
+          <button type="button" class="primary" data-testid="consent-use-server" disabled={serverAllowing} onclick={() => void useServerHere()}>
+            Use it for this folder
+          </button>
+          <button type="button" onclick={() => void answerConsent(false)}>Stay keyword-only</button>
+        </span>
+      </Toast>
+    {:else if status?.action === 'consent' && consent && !embedServer?.inUse}
       <Toast kind="consent" testid="consent-question">
         <p>{status.text}</p>
         <span class="buttons">
@@ -2122,7 +2282,24 @@
       {aboutLoading}
       onDiagnostics={() => void openDiagnostics()}
       section={settingsSection}
+      folderName={vaultName}
+      onendpointschanged={() => void afterEndpointsChanged()}
       onClose={() => (showSettings = false)}
+    />
+  {/if}
+
+  {#if okfFor !== null}
+    <OkfDialog
+      rel={okfFor}
+      files={(listing?.nodes ?? []).filter((n) => n.kind !== 'Folder').map((n) => n.rel)}
+      loadText={() => okfText(okfFor ?? '')}
+      onapply={(text) => applyOkf(okfFor ?? '', text)}
+      oncopy={(text) => copyOkf(okfFor ?? '', text)}
+      onendpoints={() => {
+        okfFor = null
+        void openSettings('endpoints')
+      }}
+      onclose={() => (okfFor = null)}
     />
   {/if}
 
@@ -2161,7 +2338,7 @@
       notes={notePaths}
       mode={searchMode}
       onopennote={(rel) => void openNote(rel)}
-      onsettings={() => void openSettings('chat')}
+      onsettings={() => void openSettings('endpoints')}
       onclose={() => setChatOpen(false)}
       onleave={() => (document.querySelector('.cm-content') as HTMLElement | null)?.focus()}
     />

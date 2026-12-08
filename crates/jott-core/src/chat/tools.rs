@@ -1,7 +1,8 @@
-//! The tools the model may call, and how each one runs. Every tool reads and none writes: the model cannot create,
-//! change or move a note.
+//! The tools the model may call, and how each one runs. The reading tools never write. The writing tools
+//! (`create_note`, `append_to_note`, `edit_note`, `write_note`) are offered only when the person allowed changes in
+//! Settings → Chat, and each change is planned first so the person can be shown it before anything is written.
 
-use super::{ChatSettings, Hit, Notes, Remote, TaskFilter};
+use super::{ApprovalRequest, ChatSettings, Hit, Notes, Remote, TaskFilter, WritePolicy};
 use crate::llm::ToolSpec;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -15,6 +16,15 @@ pub const INDEX: &str = "index_status";
 pub const RECENT: &str = "recent_notes";
 pub const TASKS: &str = "open_tasks";
 pub const INFO: &str = "note_info";
+pub const CREATE: &str = "create_note";
+pub const APPEND: &str = "append_to_note";
+pub const EDIT: &str = "edit_note";
+pub const REPLACE: &str = "write_note";
+
+/// Whether a tool changes the folder.
+pub fn is_write(name: &str) -> bool {
+    matches!(name, CREATE | APPEND | EDIT | REPLACE)
+}
 
 /// The tools on offer for this turn. `rerank` on the search exists only when np can rerank here, and `rerank_notes`
 /// only when an external reranker is configured: a tool that cannot work is not offered.
@@ -37,10 +47,14 @@ pub fn specs(settings: &ChatSettings, remote: &Remote) -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: READ,
-            description: "Read one note's text by its path, as returned by search_notes or list_folder.",
+            description: "Read one note's text by its path, as returned by search_notes or list_folder. A long note \
+                          comes in parts: when the answer says truncated, call again with offset set to next_offset.",
             parameters: json!({
                 "type": "object",
-                "properties": { "path": { "type": "string" } },
+                "properties": {
+                    "path": { "type": "string" },
+                    "offset": { "type": "integer", "minimum": 0, "description": "Where to start, in characters. Default 0." }
+                },
                 "required": ["path"]
             }),
         },
@@ -115,7 +129,58 @@ pub fn specs(settings: &ChatSettings, remote: &Remote) -> Vec<ToolSpec> {
             }),
         });
     }
+    if settings.writes != WritePolicy::Off {
+        specs.extend(write_specs());
+    }
     specs
+}
+
+fn write_specs() -> [ToolSpec; 4] {
+    let path = json!({ "type": "string", "description": "The note's path inside the folder, ending in .md, e.g. projects/garden.md. Folders are made as needed." });
+    [
+        ToolSpec {
+            name: CREATE,
+            description: "Create a new note with the given Markdown text. Refused when a note already exists there.",
+            parameters: json!({
+                "type": "object",
+                "properties": { "path": path, "text": { "type": "string", "description": "The whole Markdown text." } },
+                "required": ["path", "text"]
+            }),
+        },
+        ToolSpec {
+            name: APPEND,
+            description: "Add Markdown text to the end of an existing note, keeping everything already in it.",
+            parameters: json!({
+                "type": "object",
+                "properties": { "path": path, "text": { "type": "string", "description": "The text to add at the end." } },
+                "required": ["path", "text"]
+            }),
+        },
+        ToolSpec {
+            name: EDIT,
+            description: "Replace one exact passage of an existing note with new text. `find` must appear exactly once \
+                          in the note, copied character for character from read_note.",
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "path": path,
+                    "find": { "type": "string", "description": "The exact text to replace." },
+                    "replace": { "type": "string", "description": "The text to put in its place. Empty removes it." }
+                },
+                "required": ["path", "find", "replace"]
+            }),
+        },
+        ToolSpec {
+            name: REPLACE,
+            description: "Replace a note's whole text, or create the note when it does not exist. Use only when the \
+                          person asked for a rewrite; prefer append_to_note or edit_note.",
+            parameters: json!({
+                "type": "object",
+                "properties": { "path": path, "text": { "type": "string", "description": "The note's new, complete text." } },
+                "required": ["path", "text"]
+            }),
+        },
+    ]
 }
 
 /// What running one call produced: the text handed back to the model, a short account for the window, and the
@@ -143,6 +208,25 @@ struct PathArg {
 }
 
 #[derive(Deserialize)]
+struct ReadArgs {
+    path: Option<String>,
+    offset: Option<u64>,
+}
+
+#[derive(Deserialize)]
+struct TextArgs {
+    path: String,
+    text: String,
+}
+
+#[derive(Deserialize)]
+struct EditArgs {
+    path: String,
+    find: String,
+    replace: String,
+}
+
+#[derive(Deserialize)]
 struct RecentArgs {
     days: Option<u32>,
     limit: Option<u32>,
@@ -162,8 +246,8 @@ pub async fn run<N: Notes>(notes: &N, remote: &Remote, settings: &ChatSettings, 
             Ok(args) => search(notes, settings, args).await,
             Err(e) => refused(name, format!("the arguments did not parse: {e}")),
         },
-        READ => match serde_json::from_str::<PathArg>(arguments) {
-            Ok(PathArg { path: Some(path) }) => read(notes, settings, &path),
+        READ => match serde_json::from_str::<ReadArgs>(arguments) {
+            Ok(ReadArgs { path: Some(path), offset }) => read(notes, settings, &path, offset.unwrap_or(0) as usize),
             Ok(_) => refused(name, "a path is required".to_string()),
             Err(e) => refused(name, format!("the arguments did not parse: {e}")),
         },
@@ -236,6 +320,10 @@ pub fn working_line(name: &str, arguments: &str) -> String {
         RECENT => "looking for recent notes".to_string(),
         TASKS => "listing open tasks".to_string(),
         INFO => format!("looking at {}", text("path")),
+        CREATE => format!("creating {}", text("path")),
+        APPEND => format!("adding to {}", text("path")),
+        EDIT => format!("editing {}", text("path")),
+        REPLACE => format!("rewriting {}", text("path")),
         other => format!("running {other}"),
     }
 }
@@ -319,18 +407,278 @@ fn hit_json(hit: &Hit) -> Value {
     json!({ "path": hit.path, "snippet": hit.snippet, "score": (hit.score * 1000.0).round() / 1000.0 })
 }
 
-fn read<N: Notes>(notes: &N, settings: &ChatSettings, path: &str) -> Ran {
+fn read<N: Notes>(notes: &N, settings: &ChatSettings, path: &str, offset: usize) -> Ran {
     match notes.read(path) {
         Ok(text) => {
-            let (text, truncated) = cap(&text, settings.read_cap);
-            let mut result = json!({ "path": path, "text": text });
+            let total = text.chars().count();
+            if offset > 0 && offset >= total {
+                return refused(READ, format!("{path} has {total} characters, so there is nothing at offset {offset}"));
+            }
+            let rest: String = if offset == 0 { text } else { text.chars().skip(offset).collect() };
+            let (part, truncated) = cap(&rest, settings.read_cap);
+            let shown = part.chars().count();
+            let mut result = json!({ "path": path, "text": part });
+            if offset > 0 {
+                result["offset"] = json!(offset);
+            }
             if truncated {
                 result["truncated"] = json!(true);
+                result["next_offset"] = json!(offset + shown);
+                result["total_characters"] = json!(total);
             }
-            Ran { result: result.to_string(), summary: format!("read {path}"), read: vec![path.to_string()] }
+            let summary = if offset == 0 && !truncated {
+                format!("read {path}")
+            } else {
+                format!("read {path} · characters {}–{} of {total}", offset + 1, offset + shown)
+            };
+            Ran { result: result.to_string(), summary, read: vec![path.to_string()] }
         }
         Err(why) => refused(READ, why),
     }
+}
+
+/// A change the model asked for, worked out against the note as it is now but not yet written.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Plan {
+    /// `create`, `append`, `edit` or `replace`.
+    pub action: &'static str,
+    pub path: String,
+    /// The note's whole text once the change is made.
+    pub text: String,
+    pub removed: Option<String>,
+    pub added: String,
+    /// The note as it was when the change was planned; `None` when there was no note.
+    pub base: Option<String>,
+    /// The call it came from, so it can be worked out again against a note that changed meanwhile.
+    pub tool: String,
+    pub arguments: String,
+}
+
+/// How much of a change the approval card carries. The note itself is written in full either way.
+const PREVIEW_CAP: usize = 20_000;
+
+impl Plan {
+    /// "create ideas/garden.md"
+    pub fn summary(&self) -> String {
+        let verb = match self.action {
+            "create" => "create",
+            "append" => "add to",
+            "edit" => "edit",
+            _ => "rewrite",
+        };
+        format!("{verb} {}", self.path)
+    }
+
+    pub fn request(&self, id: u64) -> ApprovalRequest {
+        ApprovalRequest {
+            id,
+            action: self.action,
+            path: self.path.clone(),
+            summary: self.summary(),
+            removed: self.removed.as_deref().map(preview),
+            added: preview(&self.added),
+        }
+    }
+}
+
+fn preview(text: &str) -> String {
+    match cap(text, PREVIEW_CAP) {
+        (shown, true) => format!("{shown}\n[…]"),
+        (shown, false) => shown,
+    }
+}
+
+/// Works out what a writing tool would do, without doing it. A call that cannot work (a path outside the folder, a
+/// note that is not there, a passage that is not found) comes back as the answer the model reads.
+pub fn plan_write<N: Notes>(notes: &N, name: &str, arguments: &str) -> Result<Plan, Ran> {
+    let parse_error = |e: serde_json::Error| refused(name, format!("the arguments did not parse: {e}"));
+    let plan = |action: &'static str, path: String, text: String, removed: Option<String>, added: String, base: Option<String>| Plan {
+        action,
+        path,
+        text,
+        removed,
+        added,
+        base,
+        tool: name.to_string(),
+        arguments: arguments.to_string(),
+    };
+    match name {
+        CREATE => {
+            let args: TextArgs = serde_json::from_str(arguments).map_err(parse_error)?;
+            let path = note_path(&args.path).map_err(|why| refused(name, why))?;
+            if notes.exists(&path).map_err(|why| refused(name, why))? {
+                return Err(refused(
+                    name,
+                    format!("there is already a note at {path}; use append_to_note or edit_note to change it"),
+                ));
+            }
+            Ok(plan("create", path, ending_in_newline(&args.text), None, args.text, None))
+        }
+        APPEND => {
+            let args: TextArgs = serde_json::from_str(arguments).map_err(parse_error)?;
+            let path = note_path(&args.path).map_err(|why| refused(name, why))?;
+            let current = existing(notes, name, &path)?;
+            if args.text.trim().is_empty() {
+                return Err(refused(name, "there is no text to add".to_string()));
+            }
+            let gap = if current.is_empty() || current.ends_with("\n\n") || current.ends_with("\r\n\r\n") {
+                ""
+            } else if current.ends_with('\n') {
+                "\n"
+            } else {
+                "\n\n"
+            };
+            let text = ending_in_newline(&format!("{current}{gap}{}", args.text));
+            Ok(plan("append", path, text, None, args.text, Some(current)))
+        }
+        EDIT => {
+            let args: EditArgs = serde_json::from_str(arguments).map_err(parse_error)?;
+            let path = note_path(&args.path).map_err(|why| refused(name, why))?;
+            let current = existing(notes, name, &path)?;
+            if args.find.is_empty() {
+                return Err(refused(name, "`find` is empty; copy the passage to replace from read_note".to_string()));
+            }
+            let (find, replace) = matching_line_endings(&current, &args.find, &args.replace);
+            match current.matches(find.as_str()).count() {
+                0 => Err(refused(
+                    name,
+                    format!("the passage to replace is not in {path}; read the note again and copy it exactly"),
+                )),
+                1 => {
+                    let text = current.replacen(find.as_str(), &replace, 1);
+                    Ok(plan("edit", path, text, Some(args.find), args.replace, Some(current)))
+                }
+                n => Err(refused(
+                    name,
+                    format!("the passage to replace appears {n} times in {path}; include more of the text around it"),
+                )),
+            }
+        }
+        REPLACE => {
+            let args: TextArgs = serde_json::from_str(arguments).map_err(parse_error)?;
+            let path = note_path(&args.path).map_err(|why| refused(name, why))?;
+            if !notes.exists(&path).map_err(|why| refused(name, why))? {
+                return Ok(plan("create", path, ending_in_newline(&args.text), None, args.text, None));
+            }
+            let current = existing(notes, name, &path)?;
+            Ok(plan("replace", path, ending_in_newline(&args.text), Some(current.clone()), args.text, Some(current)))
+        }
+        other => Err(refused(other, "there is no such tool".to_string())),
+    }
+}
+
+/// Writes a planned change. Answers what the model is told, and the path when something was written.
+///
+/// The person may have been asked for a while, typing in that very note meanwhile, so the note is read again first.
+/// When it changed, an addition or an edit of one passage is worked out again against the note as it is now — that is
+/// still the change the person allowed — and a whole rewrite or a new note is not written at all, because it would
+/// replace text nobody was shown.
+pub fn apply_write<N: Notes>(notes: &N, plan: &Plan) -> (Ran, Option<String>) {
+    let now = match notes.exists(&plan.path) {
+        Ok(true) => match notes.read(&plan.path) {
+            Ok(text) => Some(text),
+            Err(why) => return (refused(name_for(plan.action), why), None),
+        },
+        Ok(false) => None,
+        Err(why) => return (refused(name_for(plan.action), why), None),
+    };
+    let fresh;
+    let plan = if now == plan.base {
+        plan
+    } else if matches!(plan.action, "append" | "edit") {
+        match plan_write(notes, &plan.tool, &plan.arguments) {
+            Ok(again) => {
+                fresh = again;
+                &fresh
+            }
+            Err(ran) => return (ran, None),
+        }
+    } else {
+        let why = format!(
+            "{} changed while the person was being asked, so nothing was written; read it again before changing it",
+            plan.path
+        );
+        return (refused(name_for(plan.action), why), None);
+    };
+    match notes.write(&plan.path, &plan.text) {
+        Ok(()) => {
+            let done = match plan.action {
+                "create" => "created",
+                "append" => "added to",
+                "edit" => "edited",
+                _ => "rewrote",
+            };
+            let ran = Ran {
+                result: json!({ "ok": true, "path": plan.path, "characters": plan.text.chars().count() }).to_string(),
+                summary: format!("{done} {}", plan.path),
+                read: Vec::new(),
+            };
+            (ran, Some(plan.path.clone()))
+        }
+        Err(why) => (refused(name_for(plan.action), why), None),
+    }
+}
+/// What the model is told when the person said no.
+pub fn declined(plan: &Plan) -> Ran {
+    Ran {
+        result: json!({ "error": "the person declined this change; do not make it again unless they ask" }).to_string(),
+        summary: format!("not allowed: {}", plan.summary()),
+        read: Vec::new(),
+    }
+}
+
+fn name_for(action: &str) -> &'static str {
+    match action {
+        "create" => CREATE,
+        "append" => APPEND,
+        "edit" => EDIT,
+        _ => REPLACE,
+    }
+}
+
+fn existing<N: Notes>(notes: &N, name: &str, path: &str) -> Result<String, Ran> {
+    if !notes.exists(path).map_err(|why| refused(name, why))? {
+        return Err(refused(name, format!("there is no note at {path}; use create_note to make it")));
+    }
+    notes.read(path).map_err(|why| refused(name, why))
+}
+
+/// A path the model may write: inside the folder, with `/`, and a Markdown note. A name without an extension gets
+/// `.md`, because that is what the model meant; any other extension is refused.
+pub fn note_path(raw: &str) -> Result<String, String> {
+    let path = raw.trim().replace('\\', "/");
+    let path = path.trim_start_matches("./").trim_start_matches('/').to_string();
+    if path.is_empty() || path.ends_with('/') {
+        return Err("a note path is required, e.g. ideas/garden.md".to_string());
+    }
+    if path.split('/').any(|part| part == ".." || part == "." || part.is_empty()) {
+        return Err(format!("{raw} is not a path inside the folder"));
+    }
+    let name = path.rsplit('/').next().unwrap_or(&path);
+    match name.rsplit_once('.') {
+        Some((_, ext)) if ext.eq_ignore_ascii_case("md") => Ok(path),
+        Some((stem, ext)) if !stem.is_empty() && !ext.contains(' ') && ext.len() <= 5 => {
+            Err(format!("only Markdown notes (.md) can be written, not .{ext}"))
+        }
+        _ => Ok(format!("{path}.md")),
+    }
+}
+
+fn ending_in_newline(text: &str) -> String {
+    if text.is_empty() || text.ends_with('\n') {
+        text.to_string()
+    } else {
+        format!("{text}\n")
+    }
+}
+
+/// A note written on Windows has `\r\n`, and a model copying a passage out of read_note's JSON often sends `\n`. When
+/// the passage is only found with the note's own line endings, both halves get them.
+fn matching_line_endings(current: &str, find: &str, replace: &str) -> (String, String) {
+    if current.contains(find) || !current.contains("\r\n") || find.contains("\r\n") || !find.contains('\n') {
+        return (find.to_string(), replace.to_string());
+    }
+    (find.replace('\n', "\r\n"), replace.replace("\r\n", "\n").replace('\n', "\r\n"))
 }
 
 fn list<N: Notes>(notes: &N, folder: &str) -> Ran {

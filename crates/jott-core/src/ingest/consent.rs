@@ -165,6 +165,9 @@ pub fn settings_gap(np_config: Option<&Path>, _quoted_model: Option<&str>) -> Se
         None => SettingsGap::ProviderMissing,
         Some("local-model") if embedding_model_named(path).is_some() => SettingsGap::Ready,
         Some("local-model") => SettingsGap::ModelMissing,
+        // Jott writes this provider itself (Settings → Endpoints' embedding server), so it is not somebody else's
+        // choice to stay silent about. Whether this folder may use the server is the server card's question.
+        Some("openai-compatible") if embedding_model_named(path).is_some() => SettingsGap::Ready,
         Some(other) => SettingsGap::ProviderOther { provider: other.to_string() },
     }
 }

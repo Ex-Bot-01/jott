@@ -7,6 +7,7 @@
   import { MODE_WORD, type SearchMode } from './searchSettings'
   import { MARKER_LEGEND } from './tree'
   import type { Status } from './statusLine'
+  import type { Need } from './statusItem'
 
   let {
     open,
@@ -18,6 +19,8 @@
     formatsNotice,
     npMissing,
     vaultOpen,
+    need = null,
+    onneed = () => {},
     onindex,
     onsettings,
     onclose,
@@ -31,6 +34,9 @@
     formatsNotice: string | null
     npMissing: { message: string; installHint: string } | null
     vaultOpen: boolean
+    /** What the folder needs from the person before it is searched by meaning, with the button that does it. */
+    need?: Need | null
+    onneed?: (action: Need['action']) => void
     onindex: () => void
     onsettings: () => void
     onclose: () => void
@@ -45,6 +51,13 @@
 
   {#if npMissing}
     <p class="warn">{npMissing.message} <span class="hint">{npMissing.installHint}</span></p>
+  {/if}
+
+  {#if need && vaultOpen}
+    <div class="need" data-testid="status-need">
+      <p class="warn">{need.sentence}</p>
+      <button type="button" class="primary" data-testid="status-need-action" onclick={() => onneed(need.action)}>{need.button}</button>
+    </div>
   {/if}
 
   <dl>
@@ -75,7 +88,10 @@
   {#if vaultOpen}
     <div class="legend" data-testid="marker-legend">
       {#each MARKER_LEGEND as entry (entry.tone)}
-        <span class="key"><span class="marker" data-tone={entry.tone} aria-hidden="true">{entry.marker}</span>{entry.word}</span>
+        <span class="key"
+          ><span class="marker" data-tone={entry.tone} aria-hidden="true"><span class="disc"></span><span class="glyph">{entry.marker}</span></span
+          >{entry.word}</span
+        >
       {/each}
     </div>
   {/if}
@@ -159,14 +175,17 @@
   .model-dot[data-state='other'] .bead {
     background: #4263eb;
   }
+  .model-dot[data-state='server'] .bead {
+    background: #2f9e44;
+    box-shadow: 0 0 0 2px color-mix(in srgb, #2f9e44 25%, transparent);
+  }
   .model-dot[data-state='unknown'] .bead {
     background: transparent;
     box-shadow: inset 0 0 0 1.5px color-mix(in srgb, currentColor 60%, transparent);
   }
   .legend {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 2px 12px;
+    display: grid;
+    gap: 3px;
     margin-top: 10px;
     padding-top: 8px;
     border-top: 1px solid var(--line);
@@ -175,11 +194,60 @@
   }
   .key {
     display: inline-flex;
-    gap: 5px;
+    gap: 6px;
     align-items: center;
   }
+  /* The same drawing as the tree's markers, so the key shows what the rows show. */
   .marker {
+    width: 0.9rem;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
     font-weight: 700;
+  }
+  .marker .disc {
+    width: 0.5rem;
+    height: 0.5rem;
+    border-radius: 50%;
+  }
+  .marker .glyph {
+    display: none;
+  }
+  .marker[data-tone='embedded'] .disc {
+    background: #2f9e44;
+  }
+  .marker[data-tone='queued'] .disc {
+    background: color-mix(in srgb, #0c8599 45%, transparent);
+    box-shadow: inset 0 0 0 1.5px #0c8599;
+  }
+  .marker[data-tone='waiting'] .disc {
+    box-shadow: inset 0 0 0 1.5px color-mix(in srgb, currentColor 55%, transparent);
+  }
+  .marker[data-tone='refused'] .disc {
+    display: none;
+  }
+  .marker[data-tone='refused'] .glyph {
+    display: inline;
+    color: #b8863b;
+  }
+  @media (forced-colors: active) {
+    .marker .disc {
+      display: none;
+    }
+    .marker .glyph {
+      display: inline;
+    }
+  }
+  .need {
+    display: grid;
+    gap: 6px;
+    justify-items: start;
+    margin: 0 0 10px;
+    padding-bottom: 10px;
+    border-bottom: 1px solid var(--line);
+  }
+  .need .warn {
+    margin: 0;
   }
   .formats {
     margin: 8px 0 0;

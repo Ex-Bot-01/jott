@@ -85,4 +85,12 @@ impl Notes for SessionNotes {
         let vault = self.session.vault();
         vault.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| vault.display().to_string())
     }
+
+    fn exists(&self, rel: &str) -> Result<bool, String> {
+        self.session.entry_exists(rel).map_err(|e| e.message)
+    }
+
+    fn write(&self, rel: &str, text: &str) -> Result<(), String> {
+        self.session.save_note(rel, text).map(|_| ()).map_err(|e| e.message)
+    }
 }

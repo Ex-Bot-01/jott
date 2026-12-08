@@ -1,0 +1,85 @@
+// The rules around converting a note to the Open Knowledge Format, kept out of the dialog so they can be tested: what
+// the person is told before the note leaves, when a converted note looks like it lost something, and where a copy goes.
+
+import { placeWords } from './chat'
+import type { Place } from './ipc'
+
+/** Where the reviewer id the person typed is remembered. Jott never guesses it from the computer: OKF's `okf-generate`
+ *  skill forbids inferring a `human:` id from a login name, because a review is a claim about a person. */
+export const REVIEWER_KEY = 'jott.okfReviewer'
+
+/** A line the way it reads, for comparing two versions of a note: no Markdown markers, links reduced to their text,
+ *  lower case, single spaces. */
+export function plainLine(line: string): string {
+  return line
+    .replace(/^\s*(?:[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s+)?/, '')
+    .replace(/^\s*#{1,6}\s+/, '')
+    .replace(/^\s*>\s?/, '')
+    .replace(/!?\[\[([^\]|#]*)(?:#([^\]|]*))?(?:\|([^\]]*))?\]\]/g, (_, target: string, heading: string | undefined, label: string | undefined) =>
+      label ?? (target || heading || ''),
+    )
+    .replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1')
+    .replace(/[*_`~\\]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase()
+}
+
+/** How many lines a frontmatter block at the top takes, both `---` lines included; 0 without one. */
+function frontmatterLines(lines: string[]): number {
+  if (lines[0]?.trim() !== '---') return 0
+  const end = lines.findIndex((line, i) => i > 0 && line.trim() === '---')
+  return end < 0 ? 0 : end + 1
+}
+
+/** The lines of the original whose words the new version no longer has, by index. Small models summarise when asked to
+ *  keep everything, so the review marks these for the person to check — moved, reworded or dropped. Frontmatter lines
+ *  are left out (Jott keeps those keys itself), and so are lines too short to mean anything. */
+export function missingLines(original: string, converted: string): number[] {
+  const lines = original.replace(/\r\n/g, '\n').split('\n')
+  const haystack = ` ${converted.replace(/\r\n/g, '\n').split('\n').map(plainLine).filter(Boolean).join(' ')} `
+  const skip = frontmatterLines(lines)
+  const missing: number[] = []
+  lines.forEach((line, i) => {
+    if (i < skip) return
+    const plain = plainLine(line).replace(/[.:;,!?]+$/, '')
+    if (plain.length >= 3 && !haystack.includes(plain)) missing.push(i)
+  })
+  return missing
+}
+
+/** Words in a note's body, below its frontmatter. */
+export function bodyWords(text: string): number {
+  const body = text.replace(/\r\n/g, '\n').replace(/^---\n[\s\S]*?\n---\n/, '')
+  return body.split(/\s+/).filter((w) => w !== '' && !/^[#>*\-|`]+$/.test(w)).length
+}
+
+/** A note this long may be more than a small model can rewrite in one answer. */
+export const LONG_NOTE_WORDS = 3000
+
+/** Said when the converted note is clearly shorter than the original. Small models summarise when asked to keep
+ *  everything, so the person is told before they replace anything. */
+export function shrinkWarning(original: string, converted: string): string | null {
+  const before = bodyWords(original)
+  const after = bodyWords(converted)
+  if (before < 40 || after >= before * 0.8) return null
+  return `The converted note has ${after} words and the original ${before}. Check that nothing was left out before you replace it.`
+}
+
+/** The question before the note leaves the computer: which note, which model, and where that model is. */
+export function confirmSentence(name: string, model: string, host: string | null | undefined, place: Place | null | undefined): string {
+  const where = host ? ` at ${host}${place ? ` (${placeWords(place)})` : ''}` : ''
+  return `Jott sends the text of ${name} to ${model}${where}, which rewrites it as an Open Knowledge Format concept: frontmatter with a type, a title, a description and tags, and standard links. You review and edit the result, and nothing changes until you accept it.`
+}
+
+/** Where "Save as a copy" puts the converted note: beside the original, named so it sorts next to it. */
+export function copyPath(rel: string, taken: ReadonlySet<string>): string {
+  const slash = rel.lastIndexOf('/')
+  const folder = slash < 0 ? '' : rel.slice(0, slash + 1)
+  const name = rel.slice(slash + 1)
+  const stem = name.toLowerCase().endsWith('.md') ? name.slice(0, -3) : name
+  for (let n = 1; ; n++) {
+    const candidate = `${folder}${stem} (OKF${n === 1 ? '' : ` ${n}`}).md`
+    if (!taken.has(candidate)) return candidate
+  }
+}

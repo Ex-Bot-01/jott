@@ -5,9 +5,21 @@
 // been obeyed, or what was still missing. So every line here answers one of three questions: what Jott did, what
 // note-processor still needs, and where to say so.
 
-import type { ConsentHelp, ConsentOutcome } from './ipc'
+import type { ConsentHelp, ConsentOutcome, Place } from './ipc'
+import { placeWords } from './chat'
 
 export type { ConsentOutcome }
+
+/** The embedding server from Settings → Endpoints, as far as the card needs it. */
+export interface ServerFacts {
+  /** An address, a model and a width are saved. */
+  ready: boolean
+  /** note-processor takes its vectors from it. */
+  inUse: boolean
+  host: string | null
+  place: Place | null
+  model: string
+}
 
 export interface ConsentFacts {
   /** What np's settings actually say right now, read by core. */
@@ -17,6 +29,25 @@ export interface ConsentFacts {
   /** The answer note-processor gave to the button this window just pressed, if it pressed one. With it the card
    *  quotes what np recorded; without it the card can only describe the file. */
   outcome?: ConsentOutcome | null
+  /** The embedding server, when one is set up. A server that is saved but not switched on is the answer to "why is
+   *  meaning search off?" — not a model download somebody does not need. */
+  server?: ServerFacts | null
+}
+
+/** Whether the card's way forward is the embedding server that is already set up, rather than a download. */
+export function cardOffersServer(facts: ConsentFacts): boolean {
+  const gap = facts.help.gap
+  return (
+    !facts.outcome &&
+    (gap === 'providerMissing' || gap === 'modelMissing') &&
+    facts.server?.ready === true &&
+    !facts.server.inUse
+  )
+}
+
+export function serverOffer(server: ServerFacts): string {
+  const where = server.host && server.place ? ` at ${server.host} (${placeWords(server.place)})` : ''
+  return `Meaning search is off: an embedding server is set up (${server.model}${where}) but not in use yet, so this folder is searched by its words only. Using it sends the text of this folder’s notes there.`
 }
 
 /** Jott's part, stated as what happened to its key rather than as what was intended. "Wrote it" and "could not write
@@ -137,7 +168,7 @@ function plainOffer(autoFetch: boolean | null): string {
     // window has no business making (§4) — the honest short version is that the decision lives elsewhere.
     return 'You allowed downloads, but note-processor has no embedding engine chosen to fetch with yet. That choice is in its own settings, and Jott will not guess it.'
   }
-  return 'Meaning search is off: the embedding model is not downloaded yet. Download it in Settings → Models and this folder can be searched by meaning as well as by words.'
+  return 'Meaning search is off: no embedding model is set up yet. Download one in Settings → Local models, or use an embedding server from Settings → Endpoints, and this folder can be searched by meaning as well as by words.'
 }
 
 /** The one place the wording is decided.
@@ -177,7 +208,10 @@ function linesFor(
     // One sentence and a button. np's refusal, when there is one, still leads: it is the specific fact, and it is
     // never Jott's paraphrase of it (§4).
     const sentences = refusal === null ? [] : [refusal]
-    sentences.push(plainOffer(help.autoFetch))
+    // A server in use is where vectors come from; a reading of np's file from before it was switched on must not
+    // send somebody to download a model they do not need. Whether the folder may use it is the server card's question.
+    if (facts.server?.inUse) return sentences
+    sentences.push(cardOffersServer(facts) && facts.server ? serverOffer(facts.server) : plainOffer(help.autoFetch))
     return sentences
   }
 

@@ -1,7 +1,12 @@
 // The chat panel's rules, kept out of the component so they can be tested: how a conversation grows as events
 // arrive, how an answer is split into text, code and links to notes, and the sentences the panel says.
 
-import type { ChatEvent, ChatFailure, HostAsk, Place } from './ipc'
+import type { ApprovalRequest, ChatEvent, ChatFailure, HostAsk, Place } from './ipc'
+
+/** A change the model asked to make, and what the person said. `expired` is a question the answer ended without. */
+export interface PendingChange extends ApprovalRequest {
+  answer: 'waiting' | 'allowed' | 'declined' | 'expired'
+}
 
 export interface ChatEntry {
   id: number
@@ -13,20 +18,32 @@ export interface ChatEntry {
   notices: string[]
   /** Notes the model read. */
   used: string[]
+  /** Notes the model created or changed. */
+  changed: string[]
+  /** Changes the model asked to make, in order. */
+  approvals: PendingChange[]
   /** The tool running right now, and when it started, so the panel can show a clock beside it. */
   working: { text: string; since: number } | null
+  /** Since when the model has been thinking without a tool running: the answer's start, or the last step. */
+  since: number
+  /** A tool ran after the last text, so the model's next words start a new paragraph rather than run on. */
+  breakBefore: boolean
   state: 'writing' | 'done' | 'stopped' | 'failed'
   error?: string
 }
 
 let nextId = 1
 
-export function userEntry(text: string): ChatEntry {
-  return { id: nextId++, role: 'user', text, steps: [], notices: [], used: [], working: null, state: 'done' }
+function entry(role: ChatEntry['role'], text: string, state: ChatEntry['state'], now: number): ChatEntry {
+  return { id: nextId++, role, text, steps: [], notices: [], used: [], changed: [], approvals: [], working: null, since: now, breakBefore: false, state }
 }
 
-export function answerEntry(): ChatEntry {
-  return { id: nextId++, role: 'assistant', text: '', steps: [], notices: [], used: [], working: null, state: 'writing' }
+export function userEntry(text: string): ChatEntry {
+  return entry('user', text, 'done', Date.now())
+}
+
+export function answerEntry(now: number = Date.now()): ChatEntry {
+  return entry('assistant', '', 'writing', now)
 }
 
 /** Applies a streamed event to the answer being written, which is the last entry. Events that arrive when no answer
@@ -35,34 +52,71 @@ export function applyEvent(entries: ChatEntry[], event: ChatEvent, now: number =
   const last = entries[entries.length - 1]
   if (!last || last.role !== 'assistant' || last.state !== 'writing') return entries
   const next: ChatEntry = { ...last }
-  if (event.type === 'text') next.text = last.text + event.text
-  else if (event.type === 'working') next.working = { text: event.text, since: now }
-  else if (event.type === 'step') {
-    next.steps = [...last.steps, event.text]
-    next.working = null
-  } else next.notices = [...last.notices, event.text]
+  switch (event.type) {
+    case 'text': {
+      const gap = last.breakBefore && last.text.trim() !== '' && event.text.trim() !== '' ? '\n\n' : ''
+      next.text = last.text + gap + event.text
+      if (event.text.trim() !== '') next.breakBefore = false
+      break
+    }
+    case 'working':
+      next.working = { text: event.text, since: now }
+      break
+    case 'step':
+      next.steps = [...last.steps, event.text]
+      next.working = null
+      next.since = now
+      next.breakBefore = true
+      break
+    case 'approval':
+      next.approvals = [...last.approvals, { ...event.text, answer: 'waiting' }]
+      break
+    case 'changed':
+      if (!last.changed.includes(event.text)) next.changed = [...last.changed, event.text]
+      break
+    default:
+      next.notices = [...last.notices, event.text]
+  }
   return [...entries.slice(0, -1), next]
+}
+
+/** Records the person's answer to a change, wherever in the conversation it is. */
+export function answerApproval(entries: ChatEntry[], id: number, allowed: boolean): ChatEntry[] {
+  return entries.map((e) =>
+    e.approvals.some((a) => a.id === id && a.answer === 'waiting')
+      ? { ...e, approvals: e.approvals.map((a) => (a.id === id ? { ...a, answer: allowed ? 'allowed' : 'declined' } : a)) }
+      : e,
+  )
 }
 
 /** Closes the answer being written, with the turn's result or the reason it ended. */
 export function finishAnswer(
   entries: ChatEntry[],
-  end: { text: string; used: string[] } | { failure: ChatFailure },
+  end: { text: string; used: string[]; changed?: string[] } | { failure: ChatFailure },
 ): ChatEntry[] {
   const last = entries[entries.length - 1]
   if (!last || last.role !== 'assistant' || last.state !== 'writing') return entries
+  // A question still open when the answer ended will never be heard; it must not keep offering buttons.
+  const approvals = last.approvals.map((a) => (a.answer === 'waiting' ? { ...a, answer: 'expired' as const } : a))
   if ('failure' in end) {
-    if (end.failure.kind === 'stopped') return [...entries.slice(0, -1), { ...last, working: null, state: 'stopped' }]
-    return [...entries.slice(0, -1), { ...last, working: null, state: 'failed', error: failureWords(end.failure) }]
+    if (end.failure.kind === 'stopped') return [...entries.slice(0, -1), { ...last, approvals, working: null, state: 'stopped' }]
+    return [...entries.slice(0, -1), { ...last, approvals, working: null, state: 'failed', error: failureWords(end.failure) }]
   }
+  const changed = [...last.changed, ...(end.changed ?? []).filter((rel) => !last.changed.includes(rel))]
   // The finished text is the authority: a stream event lost on the way must not leave the answer short.
-  return [...entries.slice(0, -1), { ...last, text: end.text || last.text, used: end.used, working: null, state: 'done' }]
+  return [...entries.slice(0, -1), { ...last, text: end.text || last.text, used: end.used, changed, approvals, working: null, state: 'done' }]
 }
 
 /** The running tool's line: "searching “owls” · 12 s". Seconds appear only once the wait is long enough to notice. */
 export function workingWords(working: { text: string; since: number }, now: number): string {
   const seconds = Math.floor((now - working.since) / 1000)
   return seconds >= 3 ? `${working.text} · ${seconds} s` : `${working.text}…`
+}
+
+/** The line while the model thinks between tools: "Thinking · 12 s", so a long pause reads as work, not a hang. */
+export function thinkingWords(since: number, now: number): string {
+  const seconds = Math.floor((now - since) / 1000)
+  return seconds >= 3 ? `Thinking · ${seconds} s` : 'Thinking…'
 }
 
 export type Segment =
@@ -117,13 +171,27 @@ export function consentSentence(folder: string, hosts: HostAsk[]): string {
 export function failureWords(failure: ChatFailure): string {
   switch (failure.kind) {
     case 'unauthorized':
-      return `${failure.message}. Check the token in Settings → Chat.`
+      return `${failure.message}. Check the token in Settings → Endpoints.`
     case 'unreachable':
       return `${failure.message}. Is the server running?`
     case 'notConfigured':
       return failure.message
     default:
       return failure.message
+  }
+}
+
+/** What the approval card's heading says about a change. */
+export function approvalHeading(change: ApprovalRequest): string {
+  switch (change.action) {
+    case 'create':
+      return `Create ${change.path}?`
+    case 'append':
+      return `Add to ${change.path}?`
+    case 'edit':
+      return `Edit ${change.path}?`
+    case 'replace':
+      return `Rewrite all of ${change.path}?`
   }
 }
 

@@ -5,15 +5,22 @@
 //! store. A conversation belongs to one folder and is not saved; opening another folder starts a new one.
 
 use super::local::LocalTime;
-use super::{run_turn, ChatEvent, ChatSettings, Notes, Remote, SessionNotes};
+use super::{run_turn_with, Approvals, ChatEvent, ChatSettings, Notes, Remote, SessionNotes, WritePolicy};
 use crate::ipc::VaultSession;
 use crate::llm::{Endpoint, LlmClient, LlmError, Message, SecretStore, Slot};
 use crate::sync::guarded;
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::future::Future;
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 pub const CONFIG_FILE: &str = "chat.json";
+
+/// The most tool rounds a person may allow one answer.
+const MAX_ROUNDS_LIMIT: u8 = 60;
 
 /// What the person set. Unknown keys in the file are ignored and missing ones take their defaults, so an older or
 /// newer Jott can read it.
@@ -26,6 +33,10 @@ pub struct ChatConfig {
     pub notes_per_search: u8,
     pub rerank_base_url: String,
     pub rerank_model: String,
+    /// How many times the model may call tools before it has to answer.
+    pub max_rounds: u8,
+    /// Whether the model may change notes, and whether the person is asked first.
+    pub writes: WritePolicy,
     /// Folders and hosts the person allowed note text to go to.
     pub allowed: Vec<Allowed>,
 }
@@ -39,6 +50,8 @@ impl Default for ChatConfig {
             notes_per_search: ChatSettings::default().notes_per_search,
             rerank_base_url: String::new(),
             rerank_model: String::new(),
+            max_rounds: ChatSettings::default().max_rounds,
+            writes: WritePolicy::Ask,
             allowed: Vec::new(),
         }
     }
@@ -53,7 +66,7 @@ pub struct Allowed {
 
 /// The settings the window edits: everything in [`ChatConfig`] except the consent list.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", default)]
 pub struct ChatSettingsDto {
     pub base_url: String,
     pub model: String,
@@ -61,6 +74,14 @@ pub struct ChatSettingsDto {
     pub notes_per_search: u8,
     pub rerank_base_url: String,
     pub rerank_model: String,
+    pub max_rounds: u8,
+    pub writes: WritePolicy,
+}
+
+impl Default for ChatSettingsDto {
+    fn default() -> Self {
+        dto(&ChatConfig::default())
+    }
 }
 
 #[derive(Serialize, Clone, Debug, PartialEq)]
@@ -72,6 +93,11 @@ pub struct ChatStatus {
     pub rerank_token_saved: bool,
     /// An address and a model are set, so a message can be sent.
     pub ready: bool,
+    /// The chat server's host and where it is, for the sentences that say where note text goes.
+    pub host: Option<String>,
+    pub place: Option<Place>,
+    pub rerank_host: Option<String>,
+    pub rerank_place: Option<Place>,
     /// The credential store could not be asked, in its own words.
     pub secret_error: Option<String>,
 }
@@ -133,7 +159,22 @@ impl From<LlmError> for ChatFailure {
 pub struct TurnDto {
     pub text: String,
     pub used: Vec<String>,
+    /// Notes the model created or changed.
+    pub changed: Vec<String>,
     pub tools_refused: bool,
+}
+
+/// A note converted to the Open Knowledge Format, waiting for the person to look at it before it replaces anything.
+#[derive(Serialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct OkfDraft {
+    pub text: String,
+    /// The model that wrote it.
+    pub model: String,
+    /// The server stopped the answer because it ran out of room, so the end of the note may be missing.
+    pub cut: bool,
+    /// What [`okf::check`](super::okf::check) found: errors block accepting the draft until the person fixes them.
+    pub check: super::okf::Check,
 }
 
 #[derive(Default)]
@@ -154,6 +195,36 @@ pub struct Here {
     pub clock: LocalTime,
 }
 
+/// The changes waiting for the person's answer, shared by the service (which hears the answers) and the running turn
+/// (which waits for them).
+#[derive(Clone, Default)]
+struct PendingApprovals {
+    waiting: Arc<Mutex<HashMap<u64, tokio::sync::oneshot::Sender<bool>>>>,
+    next: Arc<AtomicU64>,
+    /// "Allow all changes in this chat" was pressed.
+    all: Arc<AtomicBool>,
+}
+
+impl PendingApprovals {
+    /// Drops every unanswered question, which answers each one with no.
+    fn clear(&self) {
+        guarded(&self.waiting).clear();
+    }
+}
+
+impl Approvals for PendingApprovals {
+    fn ask(&self) -> (u64, Pin<Box<dyn Future<Output = bool> + Send>>) {
+        let id = self.next.fetch_add(1, Ordering::SeqCst) + 1;
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        guarded(&self.waiting).insert(id, tx);
+        (id, Box::pin(async move { rx.await.unwrap_or(false) }))
+    }
+
+    fn allow_all(&self) -> bool {
+        self.all.load(Ordering::SeqCst)
+    }
+}
+
 pub struct ChatService {
     data: PathBuf,
     secrets: Arc<dyn SecretStore>,
@@ -161,6 +232,8 @@ pub struct ChatService {
     config: Mutex<ChatConfig>,
     conversation: Mutex<Conversation>,
     running: Mutex<Option<tokio::task::AbortHandle>>,
+    approvals: PendingApprovals,
+    converting: Mutex<Option<tokio::task::AbortHandle>>,
 }
 
 impl ChatService {
@@ -177,6 +250,8 @@ impl ChatService {
             config: Mutex::new(config),
             conversation: Mutex::new(Conversation::default()),
             running: Mutex::new(None),
+            approvals: PendingApprovals::default(),
+            converting: Mutex::new(None),
         }
     }
 
@@ -192,11 +267,17 @@ impl ChatService {
         };
         let chat_token_saved = saved(Slot::Chat);
         let rerank_token_saved = saved(Slot::Rerank);
+        let host = |base: &str| Endpoint::new(base, "").ok().map(|e| e.host().to_string());
+        let (chat_host, rerank_host) = (host(&config.base_url), host(&config.rerank_base_url));
         ChatStatus {
             ready: !config.base_url.is_empty() && !config.model.is_empty(),
             settings: dto(&config),
             chat_token_saved,
             rerank_token_saved,
+            place: chat_host.as_deref().map(place),
+            host: chat_host,
+            rerank_place: rerank_host.as_deref().map(place),
+            rerank_host,
             secret_error,
         }
     }
@@ -217,6 +298,8 @@ impl ChatService {
             config.notes_per_search = settings.notes_per_search.clamp(1, 20);
             config.rerank_base_url = settings.rerank_base_url.trim().trim_end_matches('/').to_string();
             config.rerank_model = settings.rerank_model.trim().to_string();
+            config.max_rounds = settings.max_rounds.clamp(1, MAX_ROUNDS_LIMIT);
+            config.writes = settings.writes;
             self.persist(&config)?;
         }
         // Different tools may be on offer now, so a refusal remembered from the old server no longer holds.
@@ -247,7 +330,7 @@ impl ChatService {
             }
         };
         match slot {
-            Slot::Chat => Ok(self.client.models(&endpoint, token).await?),
+            Slot::Chat | Slot::Shared => Ok(self.client.models(&endpoint, token).await?),
             Slot::Rerank => {
                 self.client.rerank(&endpoint, token, "test", &["test".to_string()]).await?;
                 Ok(Vec::new())
@@ -326,15 +409,19 @@ impl ChatService {
             let mut conversation = guarded(&self.conversation);
             if conversation.vault.as_deref() != Some(vault) {
                 *conversation = Conversation { vault: Some(vault.to_path_buf()), generation: conversation.generation + 1, ..Conversation::default() };
+                // "Allow all changes" was said about the other folder's conversation.
+                self.approvals.all.store(false, Ordering::SeqCst);
             }
             (conversation.history.clone(), conversation.tools_refused, conversation.generation)
         };
         let settings = ChatSettings {
             notes_per_search: config.notes_per_search,
+            max_rounds: config.max_rounds.clamp(1, MAX_ROUNDS_LIMIT),
             local_rerank: here.local_rerank,
             use_tools: config.use_tools && !tools_refused,
             local_time: here.clock,
             tasks: here.tasks,
+            writes: config.writes,
             ..ChatSettings::default()
         };
 
@@ -343,8 +430,9 @@ impl ChatService {
             if running.as_ref().is_some_and(|r| !r.is_finished()) {
                 return Err(ChatFailure::new("busy", "An answer is still being written."));
             }
+            let approvals = self.approvals.clone();
             let task = tokio::spawn(async move {
-                let outcome = run_turn(&notes, &remote, &settings, &mut history, &question, &mut emit).await;
+                let outcome = run_turn_with(&notes, &remote, &settings, &mut history, &question, &approvals, &mut emit).await;
                 outcome.map(|o| (o, history))
             });
             *running = Some(task.abort_handle());
@@ -352,6 +440,7 @@ impl ChatService {
         };
         let joined = task.await;
         guarded(&self.running).take();
+        self.approvals.clear();
         let (outcome, history) = match joined {
             Err(e) if e.is_cancelled() => return Err(ChatFailure::new("stopped", "Stopped.")),
             Err(e) => return Err(ChatFailure::new("failed", format!("The chat stopped unexpectedly ({e})."))),
@@ -362,11 +451,24 @@ impl ChatService {
             conversation.history = history;
             conversation.tools_refused |= outcome.tools_refused;
         }
-        Ok(TurnDto { text: outcome.text, used: outcome.used, tools_refused: outcome.tools_refused })
+        Ok(TurnDto { text: outcome.text, used: outcome.used, changed: outcome.changed, tools_refused: outcome.tools_refused })
+    }
+
+    /// The person's answer to a change the model wants to make. `all` allows every further change in this
+    /// conversation. Answers whether the question was still waiting.
+    pub fn approve(&self, id: u64, allow: bool, all: bool) -> bool {
+        if allow && all {
+            self.approvals.all.store(true, Ordering::SeqCst);
+        }
+        match guarded(&self.approvals.waiting).remove(&id) {
+            Some(answer) => answer.send(allow).is_ok(),
+            None => false,
+        }
     }
 
     /// Stops the answer being written, if there is one. The question it was answering is not kept.
     pub fn stop(&self) -> bool {
+        self.approvals.clear();
         match guarded(&self.running).take() {
             Some(handle) => {
                 handle.abort();
@@ -379,9 +481,63 @@ impl ChatService {
     /// Starts a new conversation.
     pub fn reset(&self) {
         self.stop();
+        self.approvals.all.store(false, Ordering::SeqCst);
         let mut conversation = guarded(&self.conversation);
         let generation = conversation.generation + 1;
         *conversation = Conversation { generation, ..Conversation::default() };
+    }
+
+    /// Asks the chat model to rewrite one note as an Open Knowledge Format concept. Nothing is written: the window
+    /// shows the draft and the person decides. The window asks before the note is sent, naming the host. `files` is
+    /// every file in the folder, so the note's `[[wikilinks]]` can be resolved.
+    pub async fn convert_okf(&self, rel: &str, text: &str, files: &[String], now_ms: i64) -> Result<OkfDraft, ChatFailure> {
+        let config = guarded(&self.config).clone();
+        if config.base_url.is_empty() || config.model.is_empty() {
+            return Err(ChatFailure::new("notConfigured", "Set the chat server's address and model in Settings → Endpoints first."));
+        }
+        let endpoint = Endpoint::new(&config.base_url, &config.model)?;
+        let token = self.secrets.get(Slot::Chat).map_err(|e| ChatFailure::new("secret", e.to_string()))?;
+        let messages = vec![
+            Message::system(super::okf::system_prompt()),
+            Message::user(super::okf::user_message(rel, text)),
+        ];
+        let client = self.client.clone();
+        let task = {
+            let mut converting = guarded(&self.converting);
+            if converting.as_ref().is_some_and(|r| !r.is_finished()) {
+                return Err(ChatFailure::new("busy", "A note is already being converted."));
+            }
+            let task = tokio::spawn(async move { client.chat(&endpoint, token.as_deref(), &messages, &[], |_| {}).await });
+            *converting = Some(task.abort_handle());
+            task
+        };
+        let joined = task.await;
+        guarded(&self.converting).take();
+        let reply = match joined {
+            Err(e) if e.is_cancelled() => return Err(ChatFailure::new("stopped", "Stopped.")),
+            Err(e) => return Err(ChatFailure::new("failed", format!("The conversion stopped unexpectedly ({e})."))),
+            Ok(reply) => reply?,
+        };
+        let at = super::local::rfc3339_utc(now_ms);
+        let converted = super::okf::finish(&reply.text, text, &config.model, &at, super::okf::Within { rel, files })
+            .map_err(|why| ChatFailure::new("malformed", why))?;
+        Ok(OkfDraft {
+            check: super::okf::check(&converted),
+            text: converted,
+            model: config.model,
+            cut: reply.finish_reason.as_deref() == Some("length"),
+        })
+    }
+
+    /// Stops a conversion that is still waiting for the model.
+    pub fn cancel_okf(&self) -> bool {
+        match guarded(&self.converting).take() {
+            Some(handle) => {
+                handle.abort();
+                true
+            }
+            None => false,
+        }
     }
 
     fn remote(&self, config: &ChatConfig) -> Result<Remote, ChatFailure> {
@@ -409,6 +565,8 @@ fn dto(config: &ChatConfig) -> ChatSettingsDto {
         notes_per_search: config.notes_per_search,
         rerank_base_url: config.rerank_base_url.clone(),
         rerank_model: config.rerank_model.clone(),
+        max_rounds: config.max_rounds,
+        writes: config.writes,
     }
 }
 

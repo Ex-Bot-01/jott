@@ -111,6 +111,13 @@ fn main() {
             ipc::chat_stop,
             ipc::chat_reset,
             ipc::chat_warm,
+            ipc::chat_approve,
+            ipc::okf_convert,
+            ipc::okf_cancel,
+            ipc::okf_verify,
+            ipc::tokens_status,
+            ipc::tokens_set_shared,
+            ipc::tokens_set_shared_token,
             ipc::flush_on_close
         ])
         .setup(|app| {

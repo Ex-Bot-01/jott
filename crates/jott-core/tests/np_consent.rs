@@ -306,6 +306,14 @@ fn provider_and_model_together_leave_nothing_to_say() {
     assert!(gap_lines(&SettingsGap::Ready, Some("embeddinggemma-2")).is_empty());
 }
 
+#[test]
+fn an_embedding_server_jott_set_up_is_ready_rather_than_a_stranger() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    std::fs::write(&path, "[embeddings]\nprovider = \"openai-compatible\"\nmodel = \"qwen3-embedding-0.6b\"\ndim = 1024\n").unwrap();
+    assert_eq!(settings_gap(Some(&path), None), SettingsGap::Ready, "a server with a model needs no download");
+}
+
 /// A half-edited `config.toml` is the state a person gets into by editing it themselves — and np answers it with a
 /// parse error naming the file and the line (measured against 0.4.0: *"config parse error in …/config.toml: TOML
 /// parse error at line 1, column 12 … unclosed table, expected `]`"*). Jott must not answer that state with a claim
