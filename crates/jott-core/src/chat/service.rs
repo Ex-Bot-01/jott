@@ -491,42 +491,80 @@ impl ChatService {
     /// shows the draft and the person decides. The window asks before the note is sent, naming the host. `files` is
     /// every file in the folder, so the note's `[[wikilinks]]` can be resolved.
     pub async fn convert_okf(&self, rel: &str, text: &str, files: &[String], now_ms: i64) -> Result<OkfDraft, ChatFailure> {
+        let messages = vec![
+            Message::system(super::okf::system_prompt()),
+            Message::user(super::okf::user_message(rel, text)),
+        ];
+        let (mut replies, model) = self.ask_once(vec![messages], "A note is already being converted.").await?;
+        let reply = replies.remove(0);
+        let at = super::local::rfc3339_utc(now_ms);
+        let converted = super::okf::finish(&reply.text, text, &model, &at, super::okf::Within { rel, files })
+            .map_err(|why| ChatFailure::new("malformed", why))?;
+        Ok(OkfDraft {
+            check: super::okf::check(&converted),
+            text: converted,
+            model,
+            cut: reply.finish_reason.as_deref() == Some("length"),
+        })
+    }
+
+    /// Asks the chat model for a note's OKF fields (type, title, description, tags) and nothing else: the note is not
+    /// rewritten, and the person sees every value in the form before anything is written. `types` are the types the
+    /// folder already uses, so the model can reuse one.
+    pub async fn suggest_okf_fields(&self, rel: &str, text: &str, types: &[String]) -> Result<super::okf::Suggestion, ChatFailure> {
+        let messages = vec![
+            Message::system(super::okf::suggest_prompt(types)),
+            Message::user(super::okf::suggest_message(rel, text)),
+        ];
+        let (replies, _) = self.ask_once(vec![messages], "The model is already working on a note.").await?;
+        super::okf::parse_suggestion(&replies[0].text).map_err(|why| ChatFailure::new("malformed", why))
+    }
+
+    /// Asks the chat model to propose OKF concepts from documents read for import, one request per part of each
+    /// document. Nothing is written: the window shows the proposal and the person decides.
+    pub async fn propose_okf_import(
+        &self,
+        request: &crate::okf::import::Request,
+        now_ms: i64,
+    ) -> Result<crate::okf::import::Proposal, ChatFailure> {
+        let parts = crate::okf::import::parts(request);
+        let conversations = parts.iter().map(|part| crate::okf::import::messages(request, part)).collect();
+        let (replies, model) = self.ask_once(conversations, "The model is already working on a note.").await?;
+        let at = super::local::rfc3339_utc(now_ms);
+        Ok(crate::okf::import::proposal(request, &parts, &replies, &model, &at))
+    }
+
+    /// Sends each conversation to the chat model in turn, without tools, as one job that [`cancel_okf`] stops.
+    async fn ask_once(&self, conversations: Vec<Vec<Message>>, busy: &str) -> Result<(Vec<crate::llm::Reply>, String), ChatFailure> {
         let config = guarded(&self.config).clone();
         if config.base_url.is_empty() || config.model.is_empty() {
             return Err(ChatFailure::new("notConfigured", "Set the chat server's address and model in Settings → Endpoints first."));
         }
         let endpoint = Endpoint::new(&config.base_url, &config.model)?;
         let token = self.secrets.get(Slot::Chat).map_err(|e| ChatFailure::new("secret", e.to_string()))?;
-        let messages = vec![
-            Message::system(super::okf::system_prompt()),
-            Message::user(super::okf::user_message(rel, text)),
-        ];
         let client = self.client.clone();
         let task = {
             let mut converting = guarded(&self.converting);
             if converting.as_ref().is_some_and(|r| !r.is_finished()) {
-                return Err(ChatFailure::new("busy", "A note is already being converted."));
+                return Err(ChatFailure::new("busy", busy));
             }
-            let task = tokio::spawn(async move { client.chat(&endpoint, token.as_deref(), &messages, &[], |_| {}).await });
+            let task = tokio::spawn(async move {
+                let mut replies = Vec::with_capacity(conversations.len());
+                for messages in conversations {
+                    replies.push(client.chat(&endpoint, token.as_deref(), &messages, &[], |_| {}).await?);
+                }
+                Ok::<_, LlmError>(replies)
+            });
             *converting = Some(task.abort_handle());
             task
         };
         let joined = task.await;
         guarded(&self.converting).take();
-        let reply = match joined {
-            Err(e) if e.is_cancelled() => return Err(ChatFailure::new("stopped", "Stopped.")),
-            Err(e) => return Err(ChatFailure::new("failed", format!("The conversion stopped unexpectedly ({e})."))),
-            Ok(reply) => reply?,
-        };
-        let at = super::local::rfc3339_utc(now_ms);
-        let converted = super::okf::finish(&reply.text, text, &config.model, &at, super::okf::Within { rel, files })
-            .map_err(|why| ChatFailure::new("malformed", why))?;
-        Ok(OkfDraft {
-            check: super::okf::check(&converted),
-            text: converted,
-            model: config.model,
-            cut: reply.finish_reason.as_deref() == Some("length"),
-        })
+        match joined {
+            Err(e) if e.is_cancelled() => Err(ChatFailure::new("stopped", "Stopped.")),
+            Err(e) => Err(ChatFailure::new("failed", format!("The model's work stopped unexpectedly ({e})."))),
+            Ok(replies) => Ok((replies?, config.model)),
+        }
     }
 
     /// Stops a conversion that is still waiting for the model.

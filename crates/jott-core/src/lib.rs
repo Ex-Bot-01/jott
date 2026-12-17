@@ -17,5 +17,7 @@ pub mod ipc;
 pub mod llm;
 pub mod ingest;
 pub mod np;
+pub mod okf;
+pub mod render;
 pub mod sync;
 pub mod vault;

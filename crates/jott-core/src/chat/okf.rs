@@ -67,6 +67,95 @@ pub fn user_message(rel: &str, text: &str) -> String {
     format!("Note `{rel}`:\n{text}\n\nAnswer with the converted document only.")
 }
 
+/// How much of a note the model reads to suggest its fields: the fields describe the whole note, but the beginning
+/// says what it is, and a long note need not leave the machine for four lines of YAML.
+pub const SUGGEST_CHARS: usize = 8_000;
+
+/// The instructions for suggesting a note's OKF fields. The model writes four YAML lines; the note is never rewritten.
+pub fn suggest_prompt(types: &[String]) -> String {
+    let known = if types.is_empty() {
+        String::new()
+    } else {
+        format!("Types already used in this knowledge base (reuse one when it fits): {}.\n", types.join(", "))
+    };
+    format!(
+        "You suggest Open Knowledge Format (OKF) fields for one Markdown note. Do not rewrite the note.\n\
+         Answer with exactly these YAML lines and nothing else:\n\
+         type: a short name for the kind of note, for example Meeting Notes, Person, Project, Idea, Decision, \
+         Reference, How-To, Task List or Journal\n\
+         title: \"a display name\"\n\
+         description: \"ONE sentence saying what the note is about\"\n\
+         tags: [short, lowercase, words]\n\
+         {known}\
+         Write in the note's language. Use only what the note says."
+    )
+}
+
+pub fn suggest_message(rel: &str, text: &str) -> String {
+    let cut = text.char_indices().nth(SUGGEST_CHARS).map(|(i, _)| i);
+    match cut {
+        Some(at) => format!("Note `{rel}` (its beginning):\n{}\n\nAnswer with the four YAML lines only.", &text[..at]),
+        None => format!("Note `{rel}`:\n{text}\n\nAnswer with the four YAML lines only."),
+    }
+}
+
+/// What the model suggests for the make form. The person sees it in the form and changes what is wrong.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
+pub struct Suggestion {
+    #[serde(rename = "type")]
+    pub kind: Option<String>,
+    pub title: Option<String>,
+    pub description: Option<String>,
+    pub tags: Vec<String>,
+}
+
+/// The model's four lines as fields. Lenient with what models add around them (a fence, `---` lines, prose), since
+/// the person reviews every value before anything is written.
+pub fn parse_suggestion(answer: &str) -> Result<Suggestion, String> {
+    let text = unfenced(answer).replace("\r\n", "\n");
+    let lines: Vec<&str> = text
+        .lines()
+        .filter(|l| l.trim() != "---")
+        .filter(|l| ["type:", "title:", "description:", "tags:"].iter().any(|k| l.trim_start().to_lowercase().starts_with(k)))
+        .map(str::trim)
+        .collect();
+    let mut out = Suggestion::default();
+    let text_of = |y: &Yaml| match y {
+        Yaml::String(s) => Some(s.trim().to_string()).filter(|s| !s.is_empty()),
+        Yaml::Integer(i) => Some(i.to_string()),
+        Yaml::Real(r) => Some(r.clone()),
+        _ => None,
+    };
+    for line in lines {
+        let (key, raw) = line.split_once(':').expect("filtered on a colon");
+        let key = key.trim().to_lowercase();
+        let parsed = YamlLoader::load_from_str(&format!("v: {}", raw.trim())).ok().and_then(|d| d.into_iter().next());
+        let value = parsed.as_ref().and_then(|d| match d {
+            Yaml::Hash(map) => map.get(&Yaml::String("v".into())).cloned(),
+            _ => None,
+        });
+        // A value YAML cannot read (an unquoted colon) is still what the model meant.
+        let plain = || Some(raw.trim().trim_matches(['"', '\'']).to_string()).filter(|s| !s.is_empty());
+        match key.as_str() {
+            "tags" => {
+                out.tags = match value {
+                    Some(Yaml::Array(items)) => items.iter().filter_map(text_of).collect(),
+                    Some(other) => text_of(&other).into_iter().collect(),
+                    None => plain().map(|p| p.trim_matches(['[', ']']).split(',').map(|t| t.trim().to_string()).filter(|t| !t.is_empty()).collect()).unwrap_or_default(),
+                };
+                out.tags = out.tags.iter().map(|t| t.trim_start_matches('#').to_lowercase()).filter(|t| !t.is_empty()).collect();
+            }
+            "type" => out.kind = value.as_ref().and_then(text_of).or_else(plain),
+            "title" => out.title = value.as_ref().and_then(text_of).or_else(plain),
+            _ => out.description = value.as_ref().and_then(text_of).or_else(plain),
+        }
+    }
+    if out.kind.is_none() {
+        return Err("The model did not suggest a type. Fill the fields in yourself, or try again.".to_string());
+    }
+    Ok(out)
+}
+
 /// Where the note lives, so its `[[wikilinks]]` can be resolved: its own path, and every file in the folder.
 #[derive(Debug, Clone, Copy)]
 pub struct Within<'a> {
@@ -76,7 +165,7 @@ pub struct Within<'a> {
 
 /// What is wrong with a document as OKF. `errors` break conformance (§11.1) and block accepting it; `warnings` are
 /// worth fixing but leave a conformant document.
-#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Check {
     pub errors: Vec<String>,
     pub warnings: Vec<String>,
@@ -176,10 +265,78 @@ pub fn check(text: &str) -> Check {
     }
     for link in leftover_wikilinks(&body) {
         check.warnings.push(format!(
-            "[[{link}]] is not a link in OKF; it matches more than one file, so write it as [text](path) to say which."
+            "[[{link}]] is not a link in OKF. Convert the wikilinks, or write it as [text](path)."
         ));
     }
     check
+}
+
+/// The person's answer to a review: the text they accepted, checked, with their review recorded only when they said
+/// so (`reviewer`), and in the line endings the original note had. Comparing the new version with the original is not
+/// the same claim as confirming the content is right, so recording a review is a separate choice.
+pub fn accept(text: &str, original: &str, reviewer: Option<&str>, at: &str) -> Result<String, String> {
+    let text = text.replace("\r\n", "\n");
+    let accepted = match reviewer.map(str::trim).filter(|r| !r.is_empty()) {
+        Some(reviewer) => verify(&text, reviewer, at)?,
+        None => {
+            let problems = check(&text);
+            if !problems.errors.is_empty() {
+                return Err(format!("Fix this in the new version before accepting it: {}", problems.errors.join(" ")));
+            }
+            text
+        }
+    };
+    Ok(if original.contains("\r\n") { accepted.replace('\n', "\r\n") } else { accepted })
+}
+
+/// A `[[wikilink]]` that names several files, so the person has to say which one.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct Ambiguous {
+    pub link: String,
+    pub files: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct Converted {
+    pub text: String,
+    /// How many wikilinks became standard links.
+    pub converted: usize,
+    pub ambiguous: Vec<Ambiguous>,
+}
+
+/// The note's `[[wikilinks]]` as standard links, the way [`finish`] writes them, without a model: only the body
+/// changes, only at the links, and the line endings stay as they were.
+pub fn convert_wikilinks(text: &str, within: Within) -> Converted {
+    let crlf = text.contains("\r\n");
+    let normal = text.replace("\r\n", "\n");
+    let (head, body) = match front_matter(&normal).filter(|(front, _)| front.first().is_some_and(|l| opens_yaml(l))) {
+        Some((_, body)) => (normal[..normal.len() - body.len()].to_string(), body),
+        None => (String::new(), normal.clone()),
+    };
+    let before = leftover_wikilinks(&body).len();
+    let linked = standard_links(&body, within);
+    let left = leftover_wikilinks(&linked);
+    let mut ambiguous: Vec<Ambiguous> = Vec::new();
+    for link in &left {
+        if !ambiguous.iter().any(|a| &a.link == link) {
+            ambiguous.push(Ambiguous { link: link.clone(), files: candidates(link, within) });
+        }
+    }
+    let out = format!("{head}{linked}");
+    Converted {
+        text: if crlf { out.replace('\n', "\r\n") } else { out },
+        converted: before.saturating_sub(left.len()),
+        ambiguous,
+    }
+}
+
+/// Every file a wikilink's target could mean.
+fn candidates(link: &str, within: Within) -> Vec<String> {
+    let target = link.split_once('|').map_or(link, |(t, _)| t).trim();
+    let path = target.split_once('#').map_or(target, |(p, _)| p).trim().trim_start_matches("./").trim_start_matches('/');
+    let wanted = if has_file_extension(path) { path.to_string() } else { format!("{path}.md") };
+    let suffix = format!("/{}", wanted.to_lowercase());
+    within.files.iter().filter(|f| f.to_lowercase().ends_with(&suffix) || f.to_lowercase() == wanted.to_lowercase()).cloned().collect()
 }
 
 /// The person read the document and accepted it: add a verification event by `human:<reviewer>` at `at`, so an OKF
@@ -196,6 +353,7 @@ pub fn verify(text: &str, reviewer: &str, at: &str) -> Result<String, String> {
     if reviewer.chars().any(char::is_control) || reviewer.chars().count() > 100 {
         return Err("The reviewer's name must be one line of at most 100 characters.".to_string());
     }
+    let crlf = text.contains("\r\n");
     let text = text.replace("\r\n", "\n");
     let problems = check(&text);
     if !problems.errors.is_empty() {
@@ -218,7 +376,7 @@ pub fn verify(text: &str, reviewer: &str, at: &str) -> Result<String, String> {
     }
     out.push_str("---\n");
     out.push_str(&body);
-    Ok(out)
+    Ok(if crlf { out.replace('\n', "\r\n") } else { out })
 }
 
 /// `verified` with one more event, in each shape OKF allows: one bare mapping, a flow list, a block list, or a block
@@ -278,8 +436,11 @@ fn unfenced(answer: &str) -> String {
     body.strip_suffix("```").or_else(|| body.strip_suffix("~~~")).unwrap_or(body).trim().to_string()
 }
 
-/// The frontmatter's lines and the body after it, when the text starts with a closed frontmatter block.
-fn front_matter(text: &str) -> Option<(Vec<String>, String)> {
+/// The frontmatter's lines and the body after it, when the text starts with a closed frontmatter block. Lenient on
+/// purpose: [`check`] reports what is wrong inside a block that is malformed. Code that edits or shows a person's note
+/// also asks [`opens_yaml`] first, the rule the renderer and the editor share, so a note that opens with a horizontal
+/// rule is never taken for frontmatter there.
+pub(crate) fn front_matter(text: &str) -> Option<(Vec<String>, String)> {
     let rest = text.strip_prefix("---\n")?;
     let mut lines = Vec::new();
     let mut offset = 0;
@@ -294,14 +455,24 @@ fn front_matter(text: &str) -> Option<(Vec<String>, String)> {
     None
 }
 
-/// One top-level frontmatter key and every line that belongs to it (a block list, a nested mapping, a comment).
-#[derive(Debug, Clone, PartialEq)]
-struct Block {
-    key: String,
-    lines: Vec<String>,
+/// The first line of a frontmatter block: `key:` as YAML writes a mapping key, or a `#` comment.
+pub fn opens_yaml(line: &str) -> bool {
+    let line = line.trim_end_matches(['\n', '\r']);
+    if line.starts_with('#') {
+        return true;
+    }
+    let starts = line.chars().next().is_some_and(|c| c.is_ascii_alphabetic() || matches!(c, '_' | '"' | '\''));
+    starts && line.split_once(':').is_some_and(|(_, rest)| rest.is_empty() || rest.starts_with([' ', '\t']))
 }
 
-fn blocks_of(lines: &[String]) -> Vec<Block> {
+/// One top-level frontmatter key and every line that belongs to it (a block list, a nested mapping, a comment).
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Block {
+    pub(crate) key: String,
+    pub(crate) lines: Vec<String>,
+}
+
+pub(crate) fn blocks_of(lines: &[String]) -> Vec<Block> {
     let mut out: Vec<Block> = Vec::new();
     for line in lines {
         let starts_key = !line.starts_with([' ', '\t', '-', '#']) && line.contains(':');
@@ -317,7 +488,7 @@ fn blocks_of(lines: &[String]) -> Vec<Block> {
     out
 }
 
-fn yaml_escape(text: &str) -> String {
+pub(crate) fn yaml_escape(text: &str) -> String {
     text.replace('\\', "\\\\").replace('"', "\\\"")
 }
 
@@ -595,5 +766,44 @@ mod tests {
         assert!(verify("Just text", "me", AT).unwrap_err().contains("no frontmatter"));
         assert!(verify("---\ntype: Idea\ntitle: a: b\n---\n", "me", AT).unwrap_err().contains("not valid YAML"));
         assert!(verify("---\ntype: Idea\n---\n", "me\nverified: forged", AT).is_err(), "a name cannot inject a key");
+    }
+
+    #[test]
+    fn accepting_keeps_the_originals_line_endings_and_records_a_review_only_when_asked() {
+        let draft = "---\ntype: Idea\n---\n\nBody\n";
+        assert_eq!(accept(draft, "Body\r\n", None, AT).unwrap(), "---\r\ntype: Idea\r\n---\r\n\r\nBody\r\n");
+        assert_eq!(accept(draft, "Body\n", Some("  "), AT).unwrap(), draft, "an empty name is no review");
+        let reviewed = accept(draft, "Body\r\n", Some("ana"), AT).unwrap();
+        assert!(reviewed.contains("verified: { by: \"human:ana\", at: \"2026-12-08T10:00:00Z\" }\r\n"), "{reviewed:?}");
+        assert!(!reviewed.replace("\r\n", "").contains('\n'), "{reviewed:?}");
+        assert!(accept("---\ntitle: x\n---\n", "", None, AT).unwrap_err().contains("no `type`"));
+        assert_eq!(verify("---\r\ntype: Idea\r\n---\r\nBody\r\n", "ana", AT).unwrap().matches("\r\n").count(), 5);
+    }
+
+    #[test]
+    fn converting_wikilinks_changes_only_the_links_and_names_the_files_an_ambiguous_one_could_mean() {
+        let files: Vec<String> = ["projects/Data Platform.md", "a/Dup.md", "b/Dup.md"].iter().map(|s| s.to_string()).collect();
+        let within = Within { rel: "notes/call.md", files: &files };
+        let note = "---\r\ntitle: \"[[not a link]]\"\r\n---\r\ntalked about [[Data Platform]] and [[Dup]]\r\n";
+        let done = convert_wikilinks(note, within);
+        assert_eq!(done.text, "---\r\ntitle: \"[[not a link]]\"\r\n---\r\ntalked about [Data Platform](../projects/Data%20Platform.md) and [[Dup]]\r\n");
+        assert_eq!(done.converted, 1);
+        assert_eq!(done.ambiguous, [Ambiguous { link: "Dup".into(), files: vec!["a/Dup.md".into(), "b/Dup.md".into()] }]);
+        assert_eq!(convert_wikilinks("no links\n", within).converted, 0);
+        assert!(check("---\ntype: Idea\n---\n[[Dup]]\n").warnings[0].contains("Convert the wikilinks"));
+    }
+
+    #[test]
+    fn a_suggestion_is_read_from_what_models_actually_answer() {
+        let answer = "```yaml\n---\ntype: Meeting Notes\ntitle: Call: Anna\ndescription: \"A call with Anna about the demo.\"\ntags: [Meeting, #demo]\n---\n```\nHope this helps!";
+        let s = parse_suggestion(answer).unwrap();
+        assert_eq!(s.kind.as_deref(), Some("Meeting Notes"));
+        assert_eq!(s.title.as_deref(), Some("Call: Anna"), "an unquoted colon is still the title");
+        assert_eq!(s.description.as_deref(), Some("A call with Anna about the demo."));
+        assert_eq!(s.tags, ["meeting", "demo"]);
+        assert!(parse_suggestion("I cannot help with that.").is_err());
+        let long = "x".repeat(SUGGEST_CHARS + 10);
+        assert!(suggest_message("a.md", &long).contains("its beginning"));
+        assert!(suggest_prompt(&["Playbook".into()]).contains("Playbook"));
     }
 }

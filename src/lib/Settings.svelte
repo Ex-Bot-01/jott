@@ -19,6 +19,7 @@
   import About from './About.svelte'
   import type { AboutInfo } from './ipc'
   import { openUrl } from '@tauri-apps/plugin-opener'
+  import { EDITOR_DEFAULTS, MODE_LABEL, MODE_TITLE, VIEW_MODES, type EditorSettings } from './editorMode'
 
   let {
     mode,
@@ -53,6 +54,10 @@
     section = null,
     folderName = null,
     onendpointschanged = () => {},
+    editor = EDITOR_DEFAULTS,
+    oneditor = () => {},
+    reviewer = '',
+    onreviewer = () => {},
     onClose,
   }: {
     mode: SearchMode
@@ -95,12 +100,19 @@
     folderName?: string | null
     /** Endpoints were saved: the window re-reads what depends on them. */
     onendpointschanged?: () => void
+    /** How notes are shown, and the toolbar (`editorMode.ts`). */
+    editor?: EditorSettings
+    oneditor?: (next: Partial<EditorSettings>) => void
+    /** The name OKF records the person under, without `human:`. */
+    reviewer?: string
+    onreviewer?: (name: string) => void
     onClose: () => void
   } = $props()
 
   const SECTIONS = [
     { id: 'endpoints', label: 'Endpoints' },
     { id: 'search', label: 'Search' },
+    { id: 'editor', label: 'Editor' },
     { id: 'models', label: 'Local models' },
     { id: 'chat', label: 'Chat' },
     { id: 'versions', label: 'Versions' },
@@ -270,6 +282,53 @@
         {/if}
       </p>
     </details>
+  </fieldset>
+  {/if}
+
+  {#if current === 'editor'}
+  <fieldset data-section="editor" data-testid="settings-editor">
+    <legend>How notes are shown</legend>
+    {#each VIEW_MODES as choice (choice)}
+      <label class="mode">
+        <input
+          type="radio"
+          name="view-mode"
+          checked={choice === editor.mode}
+          data-testid="view-{choice}"
+          onchange={() => oneditor({ mode: choice })}
+        />
+        <span>{MODE_TITLE[choice].replace(/ \(Ctrl\+Shift\+E\)$/, '')}</span>
+      </label>
+    {/each}
+    <p class="quiet">
+      The same for every note, and switched from the bar above the note or with Ctrl+Shift+E for {MODE_LABEL.reading}.
+      The file is plain markdown in every mode.
+    </p>
+    <label class="prefix">
+      <input type="checkbox" checked={editor.toolbar} data-testid="settings-toolbar" onchange={() => oneditor({ toolbar: !editor.toolbar })} />
+      <span>Show the formatting toolbar above the note</span>
+    </label>
+    <label class="prefix">
+      <input type="checkbox" checked={editor.lineNumbers} data-testid="settings-line-numbers" onchange={() => oneditor({ lineNumbers: !editor.lineNumbers })} />
+      <span>Line numbers in Source and Split</span>
+    </label>
+  </fieldset>
+
+  <fieldset data-section="okf">
+    <legend>Open Knowledge Format</legend>
+    <label class="topn">
+      <span>Your name in OKF</span>
+      <input
+        data-testid="settings-reviewer"
+        placeholder="for example ana"
+        value={reviewer}
+        onchange={(e) => onreviewer(e.currentTarget.value)}
+      />
+    </label>
+    <p class="quiet">
+      Written as <code>human:{reviewer || 'name'}</code> when you mark a concept as reviewed or record that you changed it.
+      Jott never guesses it from your login.
+    </p>
   </fieldset>
   {/if}
 

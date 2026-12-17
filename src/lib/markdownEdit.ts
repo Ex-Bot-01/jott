@@ -55,6 +55,11 @@ export function applyMark(text: string, sel: Sel, kind: MarkKind): Edit | null {
   return null
 }
 
+/** Wrap or unwrap a selection in any pair of markers, by the same rules as Bold — for the toolbar's Strikethrough. */
+export function togglePair(text: string, sel: Sel, open: string, close: string): Edit {
+  return pairEdit(text, sel, open, close)
+}
+
 /** Wrap a range in `open`/`close`, take them off again if they are already there, or open a pair around the caret. */
 function pairEdit(text: string, sel: Sel, open: string, close: string): Edit {
   // The range is clamped before anything else reads it; see `clampToParagraph` for why a wrap may not reach over a

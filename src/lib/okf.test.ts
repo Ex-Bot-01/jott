@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { bodyWords, confirmSentence, copyPath, missingLines, plainLine, shrinkWarning } from './okf'
+import { bodyWords, confirmSentence, copyPath, countWikilinks, missingLines, plainLine, shrinkWarning } from './okf'
 
 describe('the review of a converted note', () => {
   it('reads a line without its Markdown, so a reformatted line still matches', () => {
@@ -61,5 +61,10 @@ describe('converting a note to OKF', () => {
   it('puts a copy beside the original under a name that is free', () => {
     expect(copyPath('work/Notes.md', new Set())).toBe('work/Notes (OKF).md')
     expect(copyPath('Notes.md', new Set(['Notes (OKF).md']))).toBe('Notes (OKF 2).md')
+  })
+
+  it('counts the wikilinks a conversion would change, not the ones shown as code', () => {
+    const text = 'See [[Data Platform|the platform]] and [[Inbox]].\r\nInline `[[not a link]]` stays.\r\n```\n[[in a fence]]\n```\n'
+    expect(countWikilinks(text)).toBe(2)
   })
 })

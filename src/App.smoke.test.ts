@@ -254,6 +254,28 @@ const historyStub = vi.hoisted(() => ({
   status: null as Record<string, unknown> | null,
   restored: [] as Record<string, unknown>[],
 }))
+/** The rendered view and the OKF panel's commands, answered by `src/dev/fakeEditor.ts`, and every call made. */
+const editorStub = vi.hoisted(() => ({ calls: [] as { cmd: string; args: Record<string, unknown> }[] }))
+/** The bundle and import commands: what the window asked for, and the bundles core would report. */
+const okfStub = vi.hoisted(() => ({
+  calls: [] as { cmd: string; args: Record<string, unknown> }[],
+  bundles: [] as { rel: string; okfVersion: string | null; title: string | null; description: string | null; license: string | null }[],
+  source: {
+    sourceId: 'policy',
+    kind: 'docx',
+    origin: '',
+    fileName: 'Policy.docx',
+    title: 'Travel policy',
+    author: null,
+    modified: null,
+    markdown: '# Travel\n\nBudget 1200 EUR.\n',
+    sha256: '0'.repeat(64),
+    warnings: [] as string[],
+  },
+}))
+/** Notes whose disk hash is the real SHA-256 of their text, so the editor's own save path runs (every other stub
+ *  answers a made-up hash, which the editor rightly reads as a file that changed on disk). */
+const hashedNotes = vi.hoisted(() => new Map<string, string>())
 /** The embedding server row, as core would answer it, and every command the window sent it. */
 const serverStub = vi.hoisted(() => {
   const fresh = () => ({
@@ -270,7 +292,9 @@ const serverStub = vi.hoisted(() => {
   return { fresh, view: fresh(), calls: [] as { cmd: string; args: Record<string, unknown> }[] }
 })
 
+const isTauri = vi.hoisted(() => vi.fn(() => true))
 vi.mock('@tauri-apps/api/core', () => ({
+  isTauri,
   invoke: (cmd: string, args?: Record<string, unknown>) => {
     commands.push(cmd)
     void args
@@ -443,6 +467,13 @@ vi.mock('@tauri-apps/api/core', () => ({
       }
       case 'read_note': {
         const rel = String((args as { rel?: string } | undefined)?.rel ?? 'inbox.md')
+        if (hashedNotes.has(rel)) {
+          const text = hashedNotes.get(rel)!
+          return import('node:crypto').then(({ createHash }) => {
+            const hash = createHash('sha256').update(text, 'utf8').digest('hex')
+            return { rel, text, hash, diskHash: hash, diskMtimeMs: 1_700_000_000_000, mirrored: null }
+          })
+        }
         if (rel === 'INDEX.md' && readNoteSays.catalogue) {
           // What np publishes at the vault root: readable, and not Jott's to write.
           return Promise.resolve({
@@ -598,8 +629,18 @@ vi.mock('@tauri-apps/api/core', () => ({
           return Promise.reject({ kind: 'alreadyExists', message: 'a note called taken.md is already here' })
         }
         return Promise.resolve({ moved: [], linkReport: null })
-      case 'save_note':
+      case 'save_note': {
+        const { rel, text } = args as { rel: string; text: string }
+        if (hashedNotes.has(rel)) {
+          // Core answers the hash of the bytes that landed; a made-up one would read as typing that never got saved.
+          hashedNotes.set(rel, text)
+          return import('node:crypto').then(({ createHash }) => ({
+            hash: createHash('sha256').update(text, 'utf8').digest('hex'),
+            mtimeMs: 1_700_000_000_500,
+          }))
+        }
         return Promise.resolve({ hash: 'b'.repeat(64), mtimeMs: 1_700_000_000_500 })
+      }
       case 'history_status':
       case 'history_enable':
         if (historyStub.status === null) return Promise.reject({ kind: 'noVault', message: 'no vault is open' })
@@ -735,8 +776,75 @@ vi.mock('@tauri-apps/api/core', () => ({
         chatStub.okf.push({ verify: reviewer })
         return Promise.resolve(text.replace(/\n---\n/, `\nverified: { by: "human:${reviewer}", at: "2026-12-08T12:00:00Z" }\n---\n`))
       }
+      case 'okf_accept': {
+        const { text, reviewer } = args as { text: string; original: string; reviewer: string | null }
+        chatStub.okf.push({ accept: reviewer })
+        if (!reviewer) return Promise.resolve(text)
+        return Promise.resolve(text.replace(/\n---\n/, `\nverified: { by: "human:${reviewer}", at: "2026-12-08T12:00:00Z" }\n---\n`))
+      }
+      case 'okf_bundles':
+      case 'okf_bundle_init':
+      case 'okf_bundle_check':
+      case 'okf_bundle_refresh':
+      case 'okf_import_read':
+      case 'okf_import_propose':
+      case 'okf_import_write': {
+        okfStub.calls.push({ cmd, args: JSON.parse(JSON.stringify(args ?? {})) })
+        if (cmd === 'okf_bundles') return Promise.resolve(structuredClone(okfStub.bundles))
+        if (cmd === 'okf_bundle_init') {
+          const b = (args as { bundle: { folder: string; title: string; description: string; license: string | null } }).bundle
+          const made = { rel: b.folder, okfVersion: '0.3', title: b.title, description: b.description, license: b.license }
+          okfStub.bundles.push(made)
+          return Promise.resolve(made)
+        }
+        if (cmd === 'okf_bundle_check') {
+          return Promise.resolve({
+            bundle: (args as { bundle: string }).bundle,
+            okfVersion: '0.3',
+            concepts: 2,
+            filesChecked: 4,
+            errors: 1,
+            warnings: 0,
+            info: 0,
+            findings: [{ path: 'knowledge/notes/a.md', line: 3, level: 'error', code: 'E101', message: 'type is missing' }],
+          })
+        }
+        if (cmd === 'okf_bundle_refresh') return Promise.resolve(['knowledge/index.md'])
+        if (cmd === 'okf_import_read') {
+          const { paths } = args as { paths: string[]; urls: string[] }
+          return Promise.resolve(paths.map((input) => ({ input, source: { ...okfStub.source, origin: input }, error: null })))
+        }
+        if (cmd === 'okf_import_propose') {
+          return Promise.resolve({
+            model: 'qwen3',
+            concepts: [
+              { path: 'notes/travel.md', title: 'Travel', sourceIds: ['policy'], text: '---\ntype: Policy\ntitle: Travel\n---\n\nBudget 1200 EUR.[^policy]\n', check: { errors: [], warnings: [] }, grounding: [], exists: false },
+              { path: 'notes/old.md', title: 'Old', sourceIds: ['policy'], text: '---\ntype: Policy\ntitle: Old\n---\n\nOld.\n', check: { errors: [], warnings: [] }, grounding: ['"999" is not in policy'], exists: true },
+            ],
+            problems: [],
+            warnings: [],
+          })
+        }
+        const accepted = (args as { accepted: { bundle: string; concepts: { path: string }[] } }).accepted
+        return Promise.resolve({ concepts: accepted.concepts.map((c) => `${accepted.bundle}/${c.path}`), originals: [], indexes: [`${accepted.bundle}/index.md`] })
+      }
       case 'okf_cancel':
         return Promise.resolve(false)
+      case 'render_markdown':
+      case 'okf_fields':
+      case 'okf_set_fields':
+      case 'okf_make_concept':
+      case 'okf_stamp_generated': {
+        const a = args as { text: string; edits: import('./lib/ipc').FieldEdit[]; author: string | null }
+        editorStub.calls.push({ cmd, args: { ...a } })
+        return import('./dev/fakeEditor').then((fake) => {
+          if (cmd === 'render_markdown') return fake.fakeRender(a.text)
+          if (cmd === 'okf_fields') return fake.fakeOkfFields(a.text)
+          if (cmd === 'okf_set_fields') return fake.fakeSetFields(a.text, a.edits)
+          if (cmd === 'okf_make_concept') return fake.fakeMakeConcept(a.text, a.edits, a.author, '2026-12-15T06:00:00Z')
+          return fake.fakeStampGenerated(a.text, a.author ?? '', '2026-12-15T07:00:00Z')
+        })
+      }
       case 'embed_server_status':
       case 'embed_server_save':
       case 'embed_server_set_token':
@@ -1049,6 +1157,10 @@ describe('the window mounts', () => {
     handlers.clear()
     historyStub.status = null
     historyStub.restored.length = 0
+    editorStub.calls.length = 0
+    okfStub.calls.length = 0
+    okfStub.bundles.length = 0
+    hashedNotes.clear()
     chatStub.status = { settings: { ...chatStub.unset }, chatTokenSaved: false, rerankTokenSaved: false, ready: false, secretError: null }
     chatStub.allowed = false
     chatStub.hold = false
@@ -1072,6 +1184,16 @@ describe('the window mounts', () => {
     // unhandled error after the test finished — which Vitest counts as a failed run over passing tests.
     media.reset()
     ;(window as unknown as { matchMedia: unknown }).matchMedia = () => media
+  })
+
+  it('explains how to launch Jott in a plain browser without invoking desktop commands', async () => {
+    isTauri.mockReturnValueOnce(false)
+    await start()
+
+    expect(commands).toEqual([])
+    expect(document.getElementById('boot')).toBeNull()
+    expect(document.body.textContent).toContain('npm run tauri dev')
+    expect(document.body.textContent).toContain('npm run ui')
   })
 
   it('shows the empty state and takes the startup skeleton away', async () => {
@@ -2709,7 +2831,7 @@ describe('the window mounts', () => {
     // Read the code, not the prose beside it: this file now explains in a comment why the keymap is absent, and a pin
     // that trips over the word would test nothing but spelling.
     const code = source.replace(/^\s*\/\/.*$/gm, '')
-    expect(code).toMatch(/markdown\(\)/)
+    expect(code).toMatch(/\bmarkdown\(/)
     expect(code, 'a second copy of the keymap sits below the one markdown() installs and can never run').not.toMatch(
       /markdownKeymap/,
     )
@@ -2828,7 +2950,8 @@ describe('the window mounts', () => {
     await vi.waitFor(() => expect(document.querySelector('.cm-editor')).not.toBeNull(), { timeout: 2000 })
     const content = document.querySelector('.cm-content') as HTMLElement
     expect(content.getAttribute('contenteditable'), 'np wrote this file; Jott does not offer to change it').toBe('false')
-    expect(document.body.textContent ?? '').toContain('_generated by note-processor')
+    // The words, not the markers: Live preview (the default view) hides the `_` around them off the caret's line.
+    expect(document.body.textContent ?? '').toContain('generated by note-processor')
     expect(document.body.textContent ?? '').toContain('note-processor’s own index')
 
     // Ctrl+S in a file nobody may write: no command, and the reason on screen.
@@ -4732,6 +4855,99 @@ describe('the window mounts', () => {
       await vi.waitFor(() => expect(commands.filter((c) => c === 'list_vault').length).toBeGreaterThan(listsBefore))
     })  })
 
+  describe('views, the toolbar and the OKF panel', () => {
+    const q = (id: string) => document.querySelector(`[data-testid="${id}"]`) as HTMLElement | null
+    const buffer = () => EditorView.findFromDOM(document.querySelector('.cm-content') as HTMLElement)!.state.doc.toString()
+
+    it('shows the raw markdown beside the rendered note in Split, and a box ticked there ticks the line', async () => {
+      scenario.current = 'vault'
+      const { errors } = await start()
+      await openFromTree('inbox.md')
+      const view = EditorView.findFromDOM(document.querySelector('.cm-content') as HTMLElement)!
+      view.dispatch({ changes: { from: view.state.doc.length, insert: '\n- [ ] water the kumquat\n' } })
+
+      ;(document.querySelector('[data-view="split"]') as HTMLButtonElement).click()
+      await vi.waitFor(() => expect(q('preview')?.querySelector('h1')?.textContent).toBe('Inbox'), { timeout: 2000 })
+      expect(document.querySelector('.cm-editor.jott-source'), 'the left half is the raw markdown').not.toBeNull()
+      expect(q('preview')!.querySelector('.blk[data-line="1"]'), 'blocks carry their source line').not.toBeNull()
+      expect(localStorage.getItem('jott.editor.mode')).toBe('split')
+
+      const box = await vi.waitFor(() => {
+        const found = q('preview')!.querySelector('.task-box') as HTMLElement | null
+        expect(found).not.toBeNull()
+        return found!
+      })
+      box.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+      expect(buffer()).toContain('- [x] water the kumquat')
+      expect(errors).toEqual([])
+    })
+
+    it('hides the editor in Reading and comes back with Ctrl+Shift+E', async () => {
+      scenario.current = 'vault'
+      const { errors } = await start()
+      await openFromTree('inbox.md')
+      document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'E', ctrlKey: true, shiftKey: true, bubbles: true }))
+      await vi.waitFor(() => expect(q('preview')).not.toBeNull(), { timeout: 2000 })
+      expect((document.querySelector('.cm') as HTMLElement).hidden, 'the buffer stays, out of sight').toBe(true)
+      document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'E', ctrlKey: true, shiftKey: true, bubbles: true }))
+      await vi.waitFor(() => expect(q('preview')).toBeNull())
+      expect((document.querySelector('.cm') as HTMLElement).hidden).toBe(false)
+      expect(errors).toEqual([])
+    })
+
+    it('formats from the toolbar with portable markdown only', async () => {
+      scenario.current = 'vault'
+      const { errors } = await start()
+      await openFromTree('inbox.md')
+      selectText(9, 9)
+      ;(q('toolbar')!.querySelector('[data-tool="table"]') as HTMLButtonElement).click()
+      expect(buffer()).toContain('| Column 1 | Column 2 |\n| --- | --- |')
+      ;(q('toolbar')!.querySelector('[data-tool="footnote"]') as HTMLButtonElement).click()
+      expect(buffer()).toMatch(/\[\^1\][\s\S]*\n\[\^1\]: $/)
+      expect(errors).toEqual([])
+    })
+
+    it('makes a plain note an OKF concept without touching its text, and offers to record who changed it', async () => {
+      scenario.current = 'vault'
+      localStorage.setItem('jott.okfReviewer', 'ana')
+      hashedNotes.set('plain.md', '# Inbox\n\nA kumquat tree in the corner.\n')
+      extraNodes.list = [{ rel: 'plain.md', kind: 'Note', size: 40, mtimeMs: 1_700_000_000_000, state: 'Embedded' }]
+      const { errors } = await start()
+      await openFromTree('plain.md')
+      expect(q('okf-panel'), 'a plain note has no OKF panel').toBeNull()
+
+      q('convert-okf')!.click()
+      await vi.waitFor(() => expect(q('okf-menu-fields')).not.toBeNull())
+      q('okf-menu-fields')!.click()
+      await vi.waitFor(() => expect(q('okf-make')).not.toBeNull())
+      expect((q('okf-title') as HTMLInputElement).value, 'the title comes from the note’s heading').toBe('Inbox')
+      const type = q('okf-type') as HTMLInputElement
+      type.value = 'Idea'
+      type.dispatchEvent(new Event('input', { bubbles: true }))
+      mounted?.flush()
+      q('okf-make-confirm')!.click()
+
+      await vi.waitFor(() => expect(buffer().startsWith('---\ntype: Idea\ntitle: Inbox\ngenerated: { by: "human:ana"')).toBe(true))
+      expect(buffer().endsWith('---\n\n# Inbox\n\nA kumquat tree in the corner.\n'), 'the body is byte for byte what it was').toBe(true)
+      await vi.waitFor(() => expect(q('okf-kind')?.textContent).toBe('Idea'), { timeout: 2000 })
+      expect(editorStub.calls.find((c) => c.cmd === 'okf_make_concept')?.args.author).toBe('ana')
+
+      // A change to the concept, saved: the window offers — and only offers — to record who changed it.
+      const view = EditorView.findFromDOM(document.querySelector('.cm-content') as HTMLElement)!
+      view.dispatch({ changes: { from: view.state.doc.length, insert: 'More.\n' }, userEvent: 'input.type' })
+      document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 's', ctrlKey: true, bubbles: true }))
+      await vi.waitFor(() => expect(q('okf-stamp-offer')).not.toBeNull(), { timeout: 3000 })
+      expect(editorStub.calls.some((c) => c.cmd === 'okf_stamp_generated'), 'nothing recorded without asking').toBe(false)
+      q('okf-stamp')!.click()
+      await vi.waitFor(() => expect(editorStub.calls.some((c) => c.cmd === 'okf_stamp_generated')).toBe(true))
+      await vi.waitFor(() => expect(q('okf-stamp-offer')).toBeNull())
+      expect(buffer(), 'the person is recorded as who changed it last').toContain('generated: { by: "human:ana", at: "2026-12-15T07:00:00Z" }')
+      // The stamp is a change like any other; it saves the usual way.
+      await vi.waitFor(() => expect(q('save-word')?.dataset.phase).toBe('saved'), { timeout: 4000 })
+      expect(errors).toEqual([])
+    }, 15000)
+  })
+
   describe('converting a note to OKF', () => {
     const q = (id: string) => document.querySelector(`[data-testid="${id}"]`) as HTMLElement | null
 
@@ -4747,12 +4963,20 @@ describe('the window mounts', () => {
       scenario.current = 'vault'
       const { errors } = await start()
       await vi.waitFor(() => expect(document.querySelector('.tree')).not.toBeNull(), { timeout: 2000 })
-      expect(q('convert-okf'), 'no note, no button').toBeNull()
+      // With a folder open the button is there, but only for what needs no note.
+      q('convert-okf')!.click()
+      await vi.waitFor(() => expect(q('okf-menu')).not.toBeNull())
+      expect(q('okf-menu-restructure'), 'no note, nothing to restructure').toBeNull()
+      expect(q('okf-menu-import')).not.toBeNull()
+      q('convert-okf')!.click()
+      await vi.waitFor(() => expect(q('okf-menu')).toBeNull())
       ;(document.querySelector('.tree button[data-kind="Note"]') as HTMLButtonElement).click()
       await vi.waitFor(() => expect(q('note-name')).not.toBeNull())
       const rel = (document.querySelector('.tree button[data-kind="Note"]') as HTMLElement).dataset.rel!
 
       q('convert-okf')!.click()
+      await vi.waitFor(() => expect(q('okf-menu-restructure')).not.toBeNull())
+      q('okf-menu-restructure')!.click()
       const confirm = await vi.waitFor(() => {
         expect(q('okf-confirm-text')).not.toBeNull()
         return q('okf-confirm-text')!
@@ -4766,7 +4990,8 @@ describe('the window mounts', () => {
       expect(chatStub.okf[0]).toMatchObject({ rel, files: expect.arrayContaining([rel]) })
       expect(commands.filter((c) => c === 'save_note'), 'reviewing writes nothing').toEqual([])
 
-      // The person's edits are what gets accepted, and accepting needs both a stated id and the confirmation.
+      // The person's edits are what gets accepted, and accepting needs the confirmation. Recording a review is a
+      // separate choice, and then it needs a stated id.
       const after = q('okf-after') as HTMLTextAreaElement
       after.value = after.value.replace('# Inbox', '# Inbox, checked')
       after.dispatchEvent(new Event('input', { bubbles: true }))
@@ -4775,6 +5000,11 @@ describe('the window mounts', () => {
       const checkbox = q('okf-checked') as HTMLInputElement
       checkbox.checked = true
       checkbox.dispatchEvent(new Event('change', { bubbles: true }))
+      mounted?.flush()
+      expect(q('okf-reviewer'), 'no review is recorded unless asked for').toBeNull()
+      const review = q('okf-also-review') as HTMLInputElement
+      review.checked = true
+      review.dispatchEvent(new Event('change', { bubbles: true }))
       mounted?.flush()
       expect((q('okf-reviewer') as HTMLInputElement).value, 'the id is never guessed from the computer').toBe('')
       expect((q('okf-accept') as HTMLButtonElement).disabled, 'and not without saying who reviewed it').toBe(true)
@@ -4785,9 +5015,107 @@ describe('the window mounts', () => {
 
       q('okf-accept')!.click()
       await vi.waitFor(() => expect(q('okf-dialog')).toBeNull())
-      expect(chatStub.okf).toContainEqual({ verify: 'crute' })
+      expect(chatStub.okf).toContainEqual({ accept: 'crute' })
       expect(commands).toContain('save_note')
       expect(localStorage.getItem('jott.okfReviewer'), 'what the person typed is remembered for next time').toBe('crute')
+      expect(errors).toEqual([])
+    })
+
+    const readyChat = () => {
+      chatStub.status = {
+        ...chatStub.status,
+        settings: { ...chatStub.unset, baseUrl: 'https://api.example.com/v1', model: 'qwen3' },
+        ready: true,
+        host: 'api.example.com',
+        place: 'internet',
+      } as typeof chatStub.status
+    }
+    const type = (id: string, value: string) => {
+      const input = q(id) as HTMLInputElement | HTMLTextAreaElement
+      input.value = value
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+      mounted?.flush()
+    }
+
+    it('accepts a converted note without recording a review nobody did', async () => {
+      readyChat()
+      scenario.current = 'vault'
+      const { errors } = await start()
+      await vi.waitFor(() => expect(document.querySelector('.tree')).not.toBeNull(), { timeout: 2000 })
+      ;(document.querySelector('.tree button[data-kind="Note"]') as HTMLButtonElement).click()
+      await vi.waitFor(() => expect(q('note-name')).not.toBeNull())
+      q('convert-okf')!.click()
+      await vi.waitFor(() => expect(q('okf-menu-restructure')).not.toBeNull())
+      q('okf-menu-restructure')!.click()
+      await vi.waitFor(() => expect((q('okf-convert') as HTMLButtonElement | null)?.disabled).toBe(false))
+      q('okf-convert')!.click()
+      await vi.waitFor(() => expect(q('okf-after')).not.toBeNull())
+      const checkbox = q('okf-checked') as HTMLInputElement
+      checkbox.checked = true
+      checkbox.dispatchEvent(new Event('change', { bubbles: true }))
+      mounted?.flush()
+
+      q('okf-accept')!.click()
+      await vi.waitFor(() => expect(q('okf-dialog')).toBeNull())
+      expect(chatStub.okf).toContainEqual({ accept: null })
+      expect(commands).toContain('save_note')
+      expect(errors).toEqual([])
+    })
+
+    it('creates a bundle in a folder of its own and shows what the check found', async () => {
+      scenario.current = 'vault'
+      const { errors } = await start()
+      await vi.waitFor(() => expect(document.querySelector('.tree')).not.toBeNull(), { timeout: 2000 })
+      q('convert-okf')!.click()
+      await vi.waitFor(() => expect(q('okf-menu-bundle')).not.toBeNull())
+      q('okf-menu-bundle')!.click()
+      await vi.waitFor(() => expect(q('okf-bundle-create')).not.toBeNull())
+      expect((q('okf-bundle-folder') as HTMLInputElement).value, 'a subfolder, never the vault root').toBe('knowledge')
+      type('okf-bundle-title', 'Team knowledge')
+      type('okf-bundle-description', 'How the team works.')
+      q('okf-bundle-create-confirm')!.click()
+      await vi.waitFor(() => expect(q('okf-bundle')).not.toBeNull())
+      expect(okfStub.calls.find((c) => c.cmd === 'okf_bundle_init')?.args).toEqual({
+        bundle: { folder: 'knowledge', title: 'Team knowledge', description: 'How the team works.', license: null },
+      })
+
+      q('okf-bundle-check')!.click()
+      await vi.waitFor(() => expect(q('okf-bundle-summary')).not.toBeNull())
+      expect(q('okf-bundle-summary')!.textContent).toContain('1 error')
+      expect(q('okf-bundle-dialog')!.textContent, 'paths are shown inside the bundle').toContain('notes/a.md:3')
+      expect(errors).toEqual([])
+    })
+
+    it('imports a document: reads it here, asks before it leaves, and writes only the concepts kept', async () => {
+      readyChat()
+      okfStub.bundles.push({ rel: 'knowledge', okfVersion: '0.3', title: 'Team knowledge', description: null, license: null })
+      picked.current = 'C:\\docs\\Policy.docx'
+      scenario.current = 'vault'
+      const { errors } = await start()
+      await vi.waitFor(() => expect(document.querySelector('.tree')).not.toBeNull(), { timeout: 2000 })
+      q('convert-okf')!.click()
+      await vi.waitFor(() => expect(q('okf-menu-import')).not.toBeNull())
+      q('okf-menu-import')!.click()
+      await vi.waitFor(() => expect((q('okf-import-bundle') as HTMLSelectElement | null)?.value).toBe('knowledge'))
+      q('okf-import-add')!.click()
+      await vi.waitFor(() => expect(q('okf-import-files')?.textContent).toContain('Policy.docx'))
+      q('okf-import-read')!.click()
+      await vi.waitFor(() => expect(q('okf-import-confirm-text')).not.toBeNull())
+      expect(q('okf-import-confirm-text')!.textContent).toContain('qwen3 at api.example.com (on the internet)')
+      expect(okfStub.calls.some((c) => c.cmd === 'okf_import_propose'), 'nothing is sent before Send').toBe(false)
+
+      q('okf-import-send')!.click()
+      await vi.waitFor(() => expect(document.querySelectorAll('[data-testid="okf-import-concept"]').length).toBe(2))
+      const takes = [...document.querySelectorAll('[data-testid="okf-import-take"]')] as HTMLInputElement[]
+      expect(takes.map((t) => t.checked), 'a concept that already exists is not ticked').toEqual([true, false])
+      expect(q('okf-import-grounding')?.textContent).toContain('1 unsupported')
+      expect(okfStub.calls.find((c) => c.cmd === 'okf_import_propose')?.args).toMatchObject({ request: { bundle: 'knowledge' } })
+
+      q('okf-import-write')!.click()
+      await vi.waitFor(() => expect(q('okf-import-dialog')).toBeNull())
+      const write = okfStub.calls.find((c) => c.cmd === 'okf_import_write')!.args as { accepted: { bundle: string; concepts: { path: string }[] } }
+      expect(write.accepted.bundle).toBe('knowledge')
+      expect(write.accepted.concepts.map((c) => c.path)).toEqual(['notes/travel.md'])
       expect(errors).toEqual([])
     })
   })

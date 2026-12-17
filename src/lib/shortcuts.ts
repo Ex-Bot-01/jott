@@ -21,6 +21,7 @@ export type Shortcut =
   | 'diagnostics'
   | 'settings'
   | 'close-drawer'
+  | 'toggle-reading'
 
 type KeyLike = { ctrlKey: boolean; metaKey: boolean; shiftKey: boolean; key: string }
 
@@ -39,6 +40,9 @@ export function shortcutFor(event: KeyLike): Shortcut | null {
       // Ctrl+Shift+P: the palette, already listing commands.
       case 'p':
         return 'commands'
+      // Ctrl+Shift+E: the reading view and back. Ctrl+E alone stays the editor's inline-code key.
+      case 'e':
+        return 'toggle-reading'
       default:
         return null
     }

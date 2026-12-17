@@ -1,8 +1,8 @@
 <script lang="ts">
   // Convert to OKF: ask before the note leaves, wait for the model with a clock beside it, then a review. The original
   // stays on the left with the lines the new version no longer has marked; the new version on the right can be edited.
-  // Only Accept writes, and only after the person says they checked it and who they are: that is what adds the
-  // `verified` event by `human:<id>` that makes the note count as reviewed by a person in OKF. The model never can.
+  // Only Accept writes, and only after the person says they checked it. Their `verified` event by `human:<id>`, which
+  // makes the note count as reviewed by a person in OKF, is recorded only when they tick that as well. The model never can.
 
   import { onDestroy, onMount } from 'svelte'
   import * as ipc from './ipc'
@@ -24,10 +24,10 @@
     files?: string[]
     /** The note's text as it is on disk, after any unsaved typing has been saved. */
     loadText: () => Promise<string>
-    /** Replace the note with the accepted text. */
-    onapply: (text: string) => Promise<void>
+    /** Replace the note with the accepted text; `reviewed` says whether the person's review was recorded. */
+    onapply: (text: string, reviewed: boolean) => Promise<void>
     /** Write the accepted text to a new note beside it. */
-    oncopy: (text: string) => Promise<void>
+    oncopy: (text: string, reviewed: boolean) => Promise<void>
     onendpoints: () => void
     onclose: () => void
   } = $props()
@@ -40,6 +40,9 @@
   let edited = $state('')
   let reviewer = $state(storedReviewer())
   let checked = $state(false)
+  /** Record the person's review in `verified` too. Off by default: accepting a conversion is not the same as
+   *  vouching for every fact in it. */
+  let alsoReview = $state(false)
   let error = $state<string | null>(null)
   let hint = $state<string | null>(null)
   let busy = $state(false)
@@ -53,7 +56,7 @@
   const originalLines = $derived((original ?? '').replace(/\r\n/g, '\n').split('\n'))
   const missing = $derived(new Set(original !== null && stage === 'review' ? missingLines(original, edited) : []))
   const shrink = $derived(original !== null && stage === 'review' ? shrinkWarning(original, edited) : null)
-  const canAccept = $derived(checked && reviewer.trim() !== '' && edited.trim() !== '' && !busy)
+  const canAccept = $derived(checked && (!alsoReview || reviewer.trim() !== '') && edited.trim() !== '' && !busy)
   const seconds = $derived(Math.max(0, Math.floor((now - started) / 1000)))
 
   function storedReviewer(): string {
@@ -129,13 +132,16 @@
       if (how === 'apply' && (await loadText()) !== original) {
         throw new Error(`${name} changed while you were reviewing, so it was not replaced. Accept as a copy, or close this and convert it again.`)
       }
-      const stamped = await ipc.okfVerify(edited, reviewer.trim())
-      try {
-        localStorage.setItem(REVIEWER_KEY, reviewer.trim())
-      } catch {
-        // No storage: the id is asked again next time.
+      const who = alsoReview ? reviewer.trim() : null
+      const accepted = await ipc.okfAccept(edited, original ?? '', who)
+      if (who) {
+        try {
+          localStorage.setItem(REVIEWER_KEY, who)
+        } catch {
+          // No storage: the id is asked again next time.
+        }
       }
-      await (how === 'apply' ? onapply(stamped) : oncopy(stamped))
+      await (how === 'apply' ? onapply(accepted, who !== null) : oncopy(accepted, who !== null))
       onclose()
     } catch (e) {
       error = (e as { message?: string })?.message ?? String(e)
@@ -244,19 +250,30 @@
     </div>
 
     <div class="accept">
-      <label class="who">
-        <span>Reviewed by</span>
-        <span class="prefix">human:</span>
-        <input data-testid="okf-reviewer" placeholder="your id, e.g. crute" bind:value={reviewer} spellcheck="false" autocomplete="off" />
-      </label>
       <label class="check">
         <input type="checkbox" data-testid="okf-checked" bind:checked />
         <span>I have read the new version and checked it against the original.</span>
       </label>
-      <p class="quiet">
-        Accepting adds <code>verified: {'{'} by: "human:{reviewer.trim() || '…'}", at: now {'}'}</code> to the frontmatter. In OKF,
-        that is what marks a note as reviewed by a person; without it, the note counts as unverified.
-      </p>
+      <label class="check">
+        <input type="checkbox" data-testid="okf-also-review" bind:checked={alsoReview} />
+        <span>Also mark it as reviewed by me</span>
+      </label>
+      {#if alsoReview}
+        <label class="who">
+          <span>Reviewed by</span>
+          <span class="prefix">human:</span>
+          <input data-testid="okf-reviewer" placeholder="your id, e.g. crute" bind:value={reviewer} spellcheck="false" autocomplete="off" />
+        </label>
+        <p class="quiet">
+          Adds <code>verified: {'{'} by: "human:{reviewer.trim() || '…'}", at: now {'}'}</code> to the frontmatter: in OKF,
+          you vouch that its content is right.
+        </p>
+      {:else}
+        <p class="quiet" data-testid="okf-unverified-note">
+          The concept is saved as unverified, as everything a model wrote is until someone checks it. You can mark it
+          reviewed later in the OKF row above the note.
+        </p>
+      {/if}
       <div class="row">
         <button type="button" class="primary" data-testid="okf-accept" disabled={!canAccept} onclick={() => void accept('apply')}>Accept and replace {name}</button>
         <button type="button" data-testid="okf-accept-copy" disabled={!canAccept} onclick={() => void accept('copy')}>Accept as a copy</button>

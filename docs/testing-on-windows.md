@@ -1182,6 +1182,31 @@ and one token is the case this release was built for.
 9. **Typing while asked.** With *Ask me before each change*, let the chat propose an addition to the note that is open,
    type a line into that note before pressing *Allow*, then allow: your line is still there, with the addition after it.
 
+## 2b-zq. The OKF button, bundles and Import as OKF
+
+Design: [`docs/superpowers/specs/2026-12-15-views-toolbar-okf-panel-design.md`](superpowers/specs/2026-12-15-views-toolbar-okf-panel-design.md),
+section *One OKF button*. Your notes stay plain Markdown; Jott writes OKF only when you ask.
+
+1. **One button.** *OKF* in the top bar opens a menu: *OKF fields…*, *Restructure with AI…*, *Import as OKF…*,
+   *OKF bundle…*. With no note open, only the last two are offered.
+2. **Accept without a review.** *Restructure with AI…*, tick *I have read…*, *Accept*. The note has no `verified` line.
+   Tick *Also mark it as reviewed by me* and type your id to add one. A CRLF note stays CRLF (check in Notepad++ or
+   `git diff`).
+3. **Wikilinks.** On a note with `[[Other note]]`, *OKF fields…* offers *Turn the [[wikilinks]] into standard links*;
+   afterwards the link reads `[Other note](Other%20note.md)` and still opens the note.
+4. **Suggest with AI.** In the fields form, *Suggest with AI* names the model and host before sending, then fills only
+   the empty fields.
+5. **A bundle.** *OKF bundle…*, create one in `knowledge` with a title and one sentence. `knowledge\index.md` and
+   `knowledge\log.md` appear in the tree; np's `INDEX.md` at the root is untouched. *Check* says *The bundle is
+   conformant*.
+6. **Import.** *Import as OKF…*, *Add files…* (a .docx or a PDF with text) or paste a web address, *Read*. Nothing has
+   left the machine yet: the next step names the model and host. *Send*, then review each concept: untick, rename the
+   path, edit the text; *unsupported* lists numbers the document does not contain. *Import* writes new files under
+   `knowledge\`, copies the original to `knowledge\references\originals\`, adds a line to `log.md`, and opens the first
+   concept. Run the bundle *Check* again: still conformant.
+7. **Limits.** Scanned PDFs have no text (no OCR); images in web pages are dropped; dates in spreadsheets show as
+   Excel's numbers.
+
 ## 4. The question only Windows can answer: write-lock contention
 
 np takes a lock on the workspace while it indexes, and on Windows that lock is a file others cannot open.

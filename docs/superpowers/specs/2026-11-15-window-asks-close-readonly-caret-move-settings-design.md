@@ -23,6 +23,7 @@ answer they gave a month ago about embeddings without opening a TOML file.
 ## Non-goals
 
 - Tabs, multiple open notes, split views. One note is open or none is; that model is not changing.
+  *(Amended 2026-12-15: one note can be shown split — its source beside its rendering. Several open notes remain out.)*
 - Editing `INDEX.md` in any form, or an "unlock" affordance for it.
 - A general preferences framework (themes, fonts, keybindings). The panel holds the three controls this
   release has real behaviour behind, and nothing else.

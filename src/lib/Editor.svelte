@@ -2,24 +2,36 @@
   // The note itself: CodeMirror 6 with markdown tinting, line wrap on, no minimap (§9), and every
   // save-or-not decision taken by `saveState()` rather than by anything in this file (§11, §14).
 
-  import { onDestroy, untrack } from 'svelte'
-  import { Decoration, EditorView, MatchDecorator, ViewPlugin, keymap, type DecorationSet, type ViewUpdate } from '@codemirror/view'
-  import { Compartment, EditorState, RangeSet, StateField, type Extension } from '@codemirror/state'
-  import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands'
+  import { onDestroy, tick, untrack } from 'svelte'
+  import { Decoration, EditorView, MatchDecorator, ViewPlugin, keymap, lineNumbers, type DecorationSet, type ViewUpdate } from '@codemirror/view'
+  import { Compartment, EditorState, RangeSet, StateField, Transaction, type Extension } from '@codemirror/state'
+  import { defaultKeymap, history, historyKeymap, indentWithTab, redo, undo } from '@codemirror/commands'
   import { listIndentLines } from './listIndent'
   import { checkboxIn, toggledLine } from './taskToggle'
   import { autocompletion, type CompletionContext, type CompletionResult } from '@codemirror/autocomplete'
   import { linkContext, linkInsert, linkTargets } from './linkComplete'
   import { markdown, pasteURLAsLink } from '@codemirror/lang-markdown'
   import { bracketMatching, syntaxHighlighting, defaultHighlightStyle } from '@codemirror/language'
-  import { markdownStyle } from './markdownStyle'
-  import { applyMark, type MarkKind } from './markdownEdit'
+  import { markdownStyle, sourceStyle } from './markdownStyle'
+  import { applyMark, togglePair, type MarkKind } from './markdownEdit'
+  import { applyBlock, setHeading, type BlockKind, type Changes } from './markdownInsert'
   import { activeMarks } from './markdownState'
+  import { livePreview } from './livePreview'
+  import { frontmatter } from './frontmatter'
+  import { showsEditor, showsPreview, clampSplit, type ViewMode } from './editorMode'
+  import { lineForTop, topForLine, type Anchor } from './scrollSync'
+  import { linkGoal, wikilinkGoal, type LinkGoal } from './noteLinks'
+  import { displayName } from './palette'
+  import Toolbar from './Toolbar.svelte'
+  import Preview from './Preview.svelte'
+  import OkfPanel from './OkfPanel.svelte'
   import { currentScheme, watchScheme, type Scheme } from './darkMode'
   import { matchRanges } from './highlight'
   import { saveState, wantsSave, type SavePhase } from './saveState'
   import { hashText } from './hashText'
-  import type { NodeEntry, NoteContent, WriteResult } from './ipc'
+  import { chatStatus, okfConvertWikilinks, okfFields, okfMakeConcept, okfSetFields, okfStampGenerated, okfSuggestFields, okfVerify, renderMarkdown } from './ipc'
+  import { countWikilinks, suggestSentence } from './okf'
+  import type { FieldEdit, NodeEntry, NoteContent, OkfFields, WriteResult } from './ipc'
 
   /** Half a second of typing is the most a crash may take (§18.13), so the mirror does not wait for the save tick. */
   const MIRROR_AFTER_MS = 500
@@ -67,6 +79,17 @@
     openFolder,
     notes = [],
     caretToEnd = null,
+    mode = 'styled',
+    toolbar = false,
+    lineNumbersOn = true,
+    split = 0.5,
+    onsplit,
+    makingOkf = false,
+    onmakingdone,
+    reviewer = '',
+    onreviewer,
+    onopenlink,
+    onerror,
   }: {
     rel: string | null
     /** What the file said when this buffer was filled — and what a reload replaces the buffer with. */
@@ -110,6 +133,27 @@
     /** Put the caret at the end of `rel` and focus it, once per `token`: Ctrl+Shift+T lands at the end of today's
      *  note, which is the end of its Notes section, ready to type. */
     caretToEnd?: { rel: string; token: number } | null
+    /** How the note is shown (`editorMode.ts`). The buffer exists in every mode, hidden in `reading`, so saving, undo
+     *  and the conflict check never depend on what is drawn. */
+    mode?: ViewMode
+    /** The formatting toolbar above the note. */
+    toolbar?: boolean
+    /** Line numbers where the raw markdown is shown (Source, and the left half of Split). */
+    lineNumbersOn?: boolean
+    /** The editor's share of the split view. */
+    split?: number
+    onsplit?: (share: number) => void
+    /** "Make OKF concept" was chosen for this note: the OKF panel shows its form. */
+    makingOkf?: boolean
+    /** The form was used or dismissed. */
+    onmakingdone?: () => void
+    /** The person's name in OKF, without `human:`; empty until they give one. */
+    reviewer?: string
+    onreviewer?: (name: string) => void
+    /** A link in the rendered note leads to another note or outside. */
+    onopenlink?: (goal: Exclude<LinkGoal, { kind: 'none' } | { kind: 'anchor' }>) => void
+    /** Something the person asked for could not be done; one sentence to show them. */
+    onerror?: (message: string) => void
   } = $props()
 
   let caretDone = 0
@@ -161,6 +205,23 @@
   /** Editable or display, per file. A compartment because switching notes must not rebuild the buffer: opening a
    *  read-only catalogue and then a note again should leave undo history where it belongs. */
   const editable = new Compartment()
+  /** What the mode draws over the same buffer: highlighting, hidden markers, line numbers. Reconfigured on a mode
+   *  change, so switching modes keeps the text, the caret and the undo history. */
+  const presenter = new Compartment()
+
+  function presentation(which: ViewMode, numbers: boolean): Extension {
+    if (which === 'source' || which === 'split') {
+      return [syntaxHighlighting(sourceStyle), numbers ? lineNumbers() : [], EditorView.editorAttributes.of({ class: 'jott-source' })]
+    }
+    // Markdown that reads like its own rendering: headings sized, emphasis real, markers faded (§9's "readable
+    // first"). NOT a fallback, and that word was the bug for nineteen releases: `fallback` is not about painting
+    // before the parser catches up, it is precedence between highlight styles, and a fallback behind another
+    // fallback loses every tag they both claim. Ours covers heading, strong, emphasis, code, link and meta — so
+    // CodeMirror's default answered all of them, no `md-` class ever reached the page, and our own rules for those
+    // classes sat in the stylesheet styling nothing while every test over them stayed green.
+    if (which === 'live') return [syntaxHighlighting(markdownStyle), livePreview()]
+    return syntaxHighlighting(markdownStyle)
+  }
 
   /** The window's colours, handed to CodeMirror as a theme of the right facet rather than left to a CSS race.
    *
@@ -279,6 +340,327 @@
     viewNow.focus()
     return true
   }
+
+  /** The caret line's heading level, for the toolbar's paragraph/heading menu. */
+  let headingNow = $state(0)
+
+  /** A change list from `markdownInsert.ts`, as one undo step. */
+  function runChanges(result: Changes | null): boolean {
+    const viewNow = view
+    if (!viewNow || readonly || result === null) return false
+    viewNow.dispatch({
+      changes: result.changes,
+      selection: { anchor: result.anchor, head: result.head },
+      scrollIntoView: true,
+      userEvent: 'format',
+    })
+    viewNow.focus()
+    return true
+  }
+
+  function selectionNow() {
+    const sel = view!.state.selection.main
+    return { from: sel.from, to: sel.to }
+  }
+
+  function runBlock(kind: BlockKind) {
+    if (view) runChanges(applyBlock(view.state.doc.toString(), selectionNow(), kind))
+  }
+
+  function runHeading(level: number) {
+    if (view) runChanges(setHeading(view.state.doc.toString(), selectionNow(), level))
+  }
+
+  function runStrike() {
+    if (!view || readonly) return
+    const edit = togglePair(view.state.doc.toString(), selectionNow(), '~~', '~~')
+    runChanges({ changes: [{ from: edit.from, to: edit.to, insert: edit.insert }], anchor: edit.anchor, head: edit.head })
+  }
+
+  function runHistory(step: 'undo' | 'redo') {
+    if (!view || readonly) return
+    if (step === 'undo') undo(view)
+    else redo(view)
+    view.focus()
+  }
+
+  /** Put new text in the buffer as one change covering only what differs, so the caret, the scroll position and the
+   *  undo step stay where a person expects — the OKF panel's edits are a line or two at the top of a long note. */
+  function applyText(next: string, userEvent = 'input.okf') {
+    const viewNow = view
+    if (!viewNow) return
+    const current = viewNow.state.doc.toString()
+    if (current === next) return
+    let start = 0
+    while (start < current.length && start < next.length && current.charCodeAt(start) === next.charCodeAt(start)) start++
+    let endCurrent = current.length
+    let endNext = next.length
+    while (endCurrent > start && endNext > start && current.charCodeAt(endCurrent - 1) === next.charCodeAt(endNext - 1)) {
+      endCurrent--
+      endNext--
+    }
+    viewNow.dispatch({ changes: { from: start, to: endCurrent, insert: next.slice(start, endNext) }, userEvent })
+  }
+
+  // ---- what is derived from the text: the rendered note and the OKF fields ----
+
+  /** Core's sanitised HTML for the reading and split views (`render.rs`). */
+  let previewHtml = $state('')
+  let okf = $state<OkfFields | null>(null)
+  /** How many `[[wikilinks]]` the note has outside code; the OKF panel offers to write them as standard links. */
+  let wikilinkCount = $state(0)
+  /** The concept was changed and saved, and nobody has answered the offer to record who changed it. */
+  let offerStamp = $state(false)
+  /** The person edited the text since the last change that already says who made it (make, review, stamp). */
+  let changedSinceStamp = false
+  /** "Not now": no more offers for this note while it stays open. */
+  let stampDismissed = false
+  let derivedTimer: ReturnType<typeof setTimeout> | undefined
+  let derivedGen = 0
+
+  function failure(error: unknown): string {
+    if (error && typeof error === 'object' && 'message' in error) return String((error as { message: unknown }).message)
+    return String(error)
+  }
+
+  function scheduleDerived(delay = 200) {
+    clearTimeout(derivedTimer)
+    derivedTimer = setTimeout(() => void refreshDerived(), delay)
+  }
+
+  async function refreshDerived() {
+    const viewNow = view
+    if (!viewNow) return
+    const text = viewNow.state.doc.toString()
+    const gen = ++derivedGen
+    const wantPreview = showsPreview(untrack(() => mode))
+    const isReadonly = untrack(() => readonly)
+    try {
+      const [fields, rendered] = await Promise.all([
+        isReadonly ? Promise.resolve(null) : okfFields(text),
+        wantPreview ? renderMarkdown(text) : Promise.resolve(null),
+      ])
+      if (gen !== derivedGen) return
+      okf = fields
+      wikilinkCount = countWikilinks(text)
+      if (rendered) {
+        previewHtml = rendered.html
+        await tick()
+        syncPreviewFromEditor()
+      }
+    } catch {
+      // A core without these commands: the note still edits and saves; there is just no preview or panel to show.
+    }
+  }
+
+  async function okfEdit(edits: FieldEdit[]) {
+    if (!view) return
+    try {
+      applyText(await okfSetFields(view.state.doc.toString(), edits))
+    } catch (error) {
+      onerror?.(failure(error))
+    }
+  }
+
+  /** Every file in the folder, for resolving `[[wikilinks]]`. */
+  const linkFiles = () => notes.filter((n) => n.kind !== 'Folder').map((n) => n.rel)
+
+  async function okfMake(edits: FieldEdit[], links: boolean) {
+    if (!view) return
+    try {
+      applyText(await okfMakeConcept(view.state.doc.toString(), edits, reviewer || null, links ? rel : null, links ? linkFiles() : []))
+      changedSinceStamp = false
+      onmakingdone?.()
+      void refreshDerived()
+    } catch (error) {
+      onerror?.(failure(error))
+    }
+  }
+
+  async function okfLinks() {
+    if (!view || rel === null) return
+    try {
+      const result = await okfConvertWikilinks(view.state.doc.toString(), rel, linkFiles())
+      if (result.converted > 0) applyText(result.text)
+      const left = result.ambiguous.map((a) => `${a.link} could be ${a.files.join(' or ')}`)
+      onerror?.(
+        `Converted ${result.converted} wikilink${result.converted === 1 ? '' : 's'}.` +
+          (left.length ? ` Left as they were: ${left.join('; ')}.` : ''),
+      )
+    } catch (error) {
+      onerror?.(failure(error))
+    }
+  }
+
+  async function okfSuggestPrepare(): Promise<string> {
+    if (rel === null) throw new Error('No note is open.')
+    const status = await chatStatus()
+    if (!status.ready) throw new Error('Suggesting needs a chat model. Set one up in Settings → Endpoints first.')
+    const name = rel.slice(rel.lastIndexOf('/') + 1).replace(/\.md$/i, '')
+    return suggestSentence(name, status.settings.model, status.host, status.place)
+  }
+
+  const okfSuggest = () => okfSuggestFields(rel ?? '', view?.state.doc.toString() ?? '')
+
+  async function okfReview() {
+    if (!view) return
+    if (!reviewer) {
+      onerror?.('Give your name in OKF first: Edit fields → Your name in OKF.')
+      return
+    }
+    try {
+      applyText(await okfVerify(view.state.doc.toString(), reviewer))
+      changedSinceStamp = false
+      offerStamp = false
+    } catch (error) {
+      onerror?.(failure(error))
+    }
+  }
+
+  async function okfStamp() {
+    if (!view || !reviewer) return
+    try {
+      applyText(await okfStampGenerated(view.state.doc.toString(), reviewer))
+      changedSinceStamp = false
+      offerStamp = false
+    } catch (error) {
+      onerror?.(failure(error))
+    }
+  }
+
+  /** The note's own title for the make form: its first `# ` heading, or its file name. */
+  function titleGuess(): string {
+    const text = view?.state.doc.toString() ?? ''
+    const h1 = /^#[ \t]+(.+)$/m.exec(text)
+    return h1 ? h1[1].trim() : rel ? displayName(rel) : ''
+  }
+
+  // ---- the rendered note: links, task boxes, and keeping the split view's halves together ----
+
+  let previewScroller = $state<HTMLElement | undefined>()
+  let panes: HTMLElement | undefined = $state()
+  /** The split share while the divider is dragged; the parent remembers it when the drag ends. */
+  let splitNow = $state(0.5)
+  $effect(() => {
+    splitNow = clampSplit(split)
+  })
+
+  function followLink(link: { href: string | null; wikilink: string | null }) {
+    const here = rel ?? ''
+    if (link.wikilink) {
+      const target = wikilinkGoal(link.wikilink, notes, here)
+      if (target) onopenlink?.({ kind: 'note', rel: target })
+      else onerror?.(`No single note named “${link.wikilink}” in this folder.`)
+      return
+    }
+    const goal = link.href ? linkGoal(link.href, here) : ({ kind: 'none' } as const)
+    if (goal.kind === 'note' || goal.kind === 'external') onopenlink?.(goal)
+  }
+
+  function toggleTaskLine(n: number) {
+    const viewNow = view
+    if (!viewNow || readonly || n < 1 || n > viewNow.state.doc.lines) return
+    const line = viewNow.state.doc.line(n)
+    const next = toggledLine(line.text)
+    if (next !== null) viewNow.dispatch({ changes: { from: line.from, to: line.to, insert: next }, userEvent: 'input.toggle' })
+  }
+
+  function jumpTo(n: number) {
+    const viewNow = view
+    if (!viewNow || n < 1 || n > viewNow.state.doc.lines) return
+    const at = viewNow.state.doc.line(n).from
+    viewNow.dispatch({ selection: { anchor: at }, effects: EditorView.scrollIntoView(at, { y: 'center' }) })
+    viewNow.focus()
+  }
+
+  /** Which side moved last, so the other side's answering scroll is not taken as a new move. */
+  let syncing: 'editor' | 'preview' | null = null
+  let syncTimer: ReturnType<typeof setTimeout> | undefined
+
+  function hold(side: 'editor' | 'preview') {
+    syncing = side
+    clearTimeout(syncTimer)
+    syncTimer = setTimeout(() => (syncing = null), 120)
+  }
+
+  function anchors(): Anchor[] {
+    if (!previewScroller) return []
+    return [...previewScroller.querySelectorAll<HTMLElement>('.blk[data-line]')]
+      .map((el) => ({ line: Number(el.dataset.line), top: el.offsetTop }))
+      .filter((a) => Number.isFinite(a.line))
+  }
+
+  function syncPreviewFromEditor() {
+    const viewNow = view
+    const box = previewScroller
+    if (!viewNow || !box || untrack(() => mode) !== 'split' || syncing === 'preview') return
+    const top = viewNow.scrollDOM.scrollTop
+    const block = viewNow.lineBlockAtHeight(top)
+    const fraction = block.height > 0 ? Math.min(1, Math.max(0, (top - block.top) / block.height)) : 0
+    hold('editor')
+    box.scrollTop = topForLine(anchors(), viewNow.state.doc.lineAt(block.from).number + fraction)
+  }
+
+  function syncEditorFromPreview() {
+    const viewNow = view
+    const box = previewScroller
+    if (!viewNow || !box || untrack(() => mode) !== 'split' || syncing === 'editor') return
+    const line = lineForTop(anchors(), box.scrollTop)
+    const n = Math.max(1, Math.min(viewNow.state.doc.lines, Math.floor(line)))
+    const block = viewNow.lineBlockAt(viewNow.state.doc.line(n).from)
+    hold('preview')
+    viewNow.scrollDOM.scrollTop = block.top + (line - n) * block.height
+  }
+
+  $effect(() => {
+    const box = previewScroller
+    if (!box) return
+    box.addEventListener('scroll', syncEditorFromPreview, { passive: true })
+    return () => box.removeEventListener('scroll', syncEditorFromPreview)
+  })
+
+  function dragDivider(event: PointerEvent) {
+    if (!panes) return
+    event.preventDefault()
+    const target = event.currentTarget as HTMLElement
+    target.setPointerCapture(event.pointerId)
+    const box = panes.getBoundingClientRect()
+    const move = (e: PointerEvent) => {
+      if (box.width > 0) splitNow = clampSplit((e.clientX - box.left) / box.width)
+    }
+    const up = () => {
+      target.removeEventListener('pointermove', move)
+      target.removeEventListener('pointerup', up)
+      onsplit?.(splitNow)
+      view?.requestMeasure()
+    }
+    target.addEventListener('pointermove', move)
+    target.addEventListener('pointerup', up)
+  }
+
+  function nudgeDivider(event: KeyboardEvent) {
+    const step = event.key === 'ArrowLeft' ? -0.05 : event.key === 'ArrowRight' ? 0.05 : 0
+    if (step === 0) return
+    event.preventDefault()
+    splitNow = clampSplit(splitNow + step)
+    onsplit?.(splitNow)
+  }
+
+  // A note that already is a concept opens the panel's edit form instead; the panel ends the request itself.
+
+  // A mode change redraws the same buffer: new presentation, and the preview when one is now on screen.
+  $effect(() => {
+    const which = mode
+    const numbers = lineNumbersOn
+    const viewNow = view
+    if (!viewNow) return
+    untrack(() => {
+      viewNow.dispatch({ effects: presenter.reconfigure(presentation(which, numbers)) })
+      if (showsPreview(which)) void refreshDerived()
+      // Coming back from `reading`, the editor was `display: none` and measured nothing.
+      viewNow.requestMeasure()
+    })
+  })
 
   const phase: SavePhase = $derived(
     saveState({
@@ -408,16 +790,10 @@
       editable.of(EditorView.editable.of(!untrack(() => readonly))),
       history(),
       bracketMatching(),
-      markdown(),
+      markdown({ extensions: [frontmatter] }),
       // The default style stays a fallback — it covers the tags our own style says nothing about.
       syntaxHighlighting(defaultHighlightStyle, { fallback: true }),
-      // Markdown that reads like its own rendering: headings sized, emphasis real, markers faded (§9's "readable
-      // first"). NOT a fallback, and that word was the bug for nineteen releases: `fallback` is not about painting
-      // before the parser catches up, it is precedence between highlight styles, and a fallback behind another
-      // fallback loses every tag they both claim. Ours covers heading, strong, emphasis, code, link and meta — so
-      // CodeMirror's default answered all of them, no `md-` class ever reached the page, and our own rules for those
-      // classes sat in the stylesheet styling nothing while every test over them stayed green.
-      syntaxHighlighting(markdownStyle),
+      presenter.of(presentation(untrack(() => mode), untrack(() => lineNumbersOn))),
       EditorView.lineWrapping,
       // Only the link source: no word completion, which would pop a list over every sentence.
       autocompletion({ override: [completeLink], activateOnTyping: true, icons: false }),
@@ -490,7 +866,9 @@
     })
     marks = activeMarks(view.state)
     bubble = null
+    view.scrollDOM.addEventListener('scroll', syncPreviewFromEditor, { passive: true })
     placeRequestedCaret()
+    void refreshDerived()
   }
 
   // Which note these numbers describe. Hashing is async and a fast switch (or a save that finishes after
@@ -527,6 +905,8 @@
       // The answer carries the hash of the bytes that landed, so `saved` is a fact about the disk (§11).
       setBaseline(text, result.hash)
       savedHash = result.hash
+      // A concept the person changed: offer, once, to record them as who changed it (never done on its own).
+      if (okf?.concept && changedSinceStamp && !stampDismissed) offerStamp = true
     } finally {
       saving = false
     }
@@ -561,9 +941,16 @@
     if (update.docChanged || update.selectionSet) {
       marks = activeMarks(update.state)
       placeBubble(update.state)
+      const line = update.state.doc.lineAt(update.state.selection.main.head).text
+      headingNow = /^(#{1,6})[ \t]/.exec(line)?.[1].length ?? 0
     }
     // Anything that is not a change to the text (a cursor move, a scroll) must not start a save timer.
     if (!update.docChanged || !view) return
+    // The person's own edits — typing, formatting, ticking — not the OKF panel's or text arriving from outside.
+    if (update.transactions.some((tr) => tr.docChanged && tr.annotation(Transaction.userEvent) !== undefined && !tr.isUserEvent('input.okf'))) {
+      changedSinceStamp = true
+    }
+    scheduleDerived()
     const text = view.state.doc.toString()
     void hashText(text).then((hash) => (currentHash = hash))
     schedule()
@@ -583,6 +970,11 @@
     void hashText(text).then((hash) => {
       if (gen === generation) setBaseline(text, hash)
     })
+    okf = null
+    previewHtml = ''
+    offerStamp = false
+    changedSinceStamp = false
+    stampDismissed = false
     open(text)
     // The `rel` this buffer was opened as, captured rather than read later: the parent changes `rel` to switch notes,
     // and a teardown flush has to be about the file whose text is on screen.
@@ -623,6 +1015,8 @@
     window.removeEventListener('pagehide', onPageHide)
     clearTimeout(mirrorTimer)
     clearTimeout(saveTimer)
+    clearTimeout(derivedTimer)
+    clearTimeout(syncTimer)
     view?.destroy()
     view = undefined
   })
@@ -664,7 +1058,78 @@
       </div>
     {/if}
 
-    <div class="cm" bind:this={host}></div>
+    {#if !readonly}
+      <OkfPanel
+        fields={okf}
+        making={makingOkf}
+        defaultTitle={makingOkf ? titleGuess() : ''}
+        {reviewer}
+        {offerStamp}
+        wikilinks={wikilinkCount}
+        onedit={(edits) => void okfEdit(edits)}
+        onmake={(edits, links) => void okfMake(edits, links)}
+        oncancelmake={() => onmakingdone?.()}
+        onconvertlinks={() => void okfLinks()}
+        onsuggestprepare={okfSuggestPrepare}
+        onsuggest={okfSuggest}
+        onreview={() => void okfReview()}
+        onstamp={() => void okfStamp()}
+        ondismissstamp={() => {
+          offerStamp = false
+          stampDismissed = true
+        }}
+        onreviewer={(name) => onreviewer?.(name)}
+      />
+    {/if}
+
+    {#if toolbar && !readonly && showsEditor(mode)}
+      <Toolbar
+        {marks}
+        heading={headingNow}
+        onmark={(kind) => void runMark(kind)}
+        onstrike={runStrike}
+        onblock={runBlock}
+        onheading={runHeading}
+        onundo={() => runHistory('undo')}
+        onredo={() => runHistory('redo')}
+      />
+    {/if}
+
+    <div
+      class="panes"
+      data-mode={mode}
+      data-testid="panes"
+      bind:this={panes}
+      style:grid-template-columns={mode === 'split' ? `${splitNow}fr 6px ${1 - splitNow}fr` : null}
+    >
+      <div class="cm" bind:this={host} hidden={!showsEditor(mode)}></div>
+      {#if mode === 'split'}
+        <!-- A focusable separator is ARIA's resizer (it carries a value), which Svelte's check does not know. -->
+        <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
+        <div
+          class="divider"
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="Resize the split"
+          aria-valuenow={Math.round(splitNow * 100)}
+          aria-valuemin={20}
+          aria-valuemax={80}
+          tabindex="0"
+          onpointerdown={dragDivider}
+          onkeydown={nudgeDivider}
+        ></div>
+      {/if}
+      {#if showsPreview(mode)}
+        <Preview
+          html={previewHtml}
+          bind:scroller={previewScroller}
+          onlink={followLink}
+          ontask={toggleTaskLine}
+          onjump={mode === 'split' ? jumpTo : undefined}
+          {readonly}
+        />
+      {/if}
+    </div>
     {#if bubble && !readonly}
       <!-- Over the selection, only while there is one. `mousedown` is stopped so a press keeps the selection it acts on. -->
       <div
@@ -762,7 +1227,47 @@
   .cm {
     flex: 1;
     min-height: 0;
+    min-width: 0;
     overflow: hidden;
+  }
+  .cm[hidden] {
+    display: none;
+  }
+  .panes {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+  }
+  .panes[data-mode='split'] {
+    display: grid;
+  }
+  .divider {
+    cursor: col-resize;
+    background: var(--line);
+    touch-action: none;
+  }
+  .divider:hover,
+  .divider:focus-visible {
+    background: var(--accent-soft);
+    outline: none;
+  }
+  /* The raw markdown: the file's own characters, in a face where they line up. Left-aligned and full width — this is
+     the view for seeing exactly what is in the file, not for reading it. */
+  .cm :global(.jott-source .cm-content) {
+    font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace;
+    font-size: 13.5px;
+    line-height: 1.6;
+    padding-inline: 1rem;
+  }
+  .cm :global(.jott-source .cm-gutters) {
+    border-right: 1px solid var(--line);
+    font-size: 12px;
+  }
+  .cm :global(.cm-jott-check) {
+    margin: 0 0.2em 0 0;
+    vertical-align: -0.1em;
+    cursor: pointer;
+    accent-color: var(--accent);
   }
   .cm :global(.cm-editor) {
     height: 100%;

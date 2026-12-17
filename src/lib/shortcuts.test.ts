@@ -43,6 +43,11 @@ describe('the modified keys', () => {
     expect(shortcutFor(key({ ctrlKey: true, shiftKey: true, key: 'P' }))).toBe('commands')
   })
 
+  it('toggles the reading view on Ctrl+Shift+E and leaves Ctrl+E to the editor', () => {
+    expect(shortcutFor(key({ ctrlKey: true, shiftKey: true, key: 'E' }))).toBe('toggle-reading')
+    expect(shortcutFor(key({ ctrlKey: true, key: 'e' }))).toBeNull()
+  })
+
   it('hides the sidebar on Ctrl+\\ and closes the note on Ctrl+W', () => {
     expect(shortcutFor(key({ ctrlKey: true, key: '\\' }))).toBe('toggle-sidebar')
     expect(shortcutFor(key({ ctrlKey: true, key: 'w' }))).toBe('close-note')

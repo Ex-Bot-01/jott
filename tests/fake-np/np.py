@@ -41,7 +41,7 @@ import time
 SCENARIO = {}
 CALLS = {}
 if path := os.environ.get("FAKE_NP_SCENARIO"):
-    with open(path) as fh:
+    with open(path, encoding="utf-8") as fh:
         SCENARIO = json.load(fh)
 
 INITIALIZE = SCENARIO.get("initialize", {

@@ -38,6 +38,8 @@ and onboarding are deliberately later; the architecture must not block them.
 
 - Sync, collaboration, mobile, cloud of any kind.
 - WYSIWYG editing, live preview rendering, or a "reading view". The editor edits markdown text.
+  *(Amended 2026-12-15: Source, Live preview, Split and Reading views now exist over the same buffer — see
+  `2026-12-15-views-toolbar-okf-panel-design.md`. The file stays the only truth.)*
 - Plugin system, theming marketplace, keymap customization beyond what the UI framework gives free.
 - Backlinks pane (decided: later, once there are enough notes to need it; upstream issue #2 is its enabler).
 - Editing anything `np` owns — `INDEX.md` and its shards are generated and read-only here.

@@ -36,7 +36,10 @@
   import { bareKeyFor, escapeAction, isTypingTarget, shortcutFor } from './lib/shortcuts'
   import ChatPanel from './lib/ChatPanel.svelte'
   import OkfDialog from './lib/OkfDialog.svelte'
-  import { copyPath } from './lib/okf'
+  import OkfBundleDialog from './lib/OkfBundleDialog.svelte'
+  import OkfImportDialog from './lib/OkfImportDialog.svelte'
+  import { copyPath, REVIEWER_KEY } from './lib/okf'
+  import { EDITOR_DEFAULTS, loadEditorSettings, saveEditorSettings, toggleReading, type EditorSettings, type ViewMode } from './lib/editorMode'
   import { CHAT_DEFAULT, CHAT_WIDTH_KEY, clampChatWidth } from './lib/chat'
   import { searchIsCurrent } from './lib/searchState'
   import { modelReadySentence, statusFor, type Status } from './lib/statusLine'
@@ -407,6 +410,10 @@
   let statusOpen = $state(false)
   let vaultMenuOpen = $state(false)
   let noteMenuOpen = $state(false)
+  let okfMenuOpen = $state(false)
+  /** The OKF bundle and Import as OKF dialogs. */
+  let okfBundleOpen = $state(false)
+  let okfImportOpen = $state(false)
   /** Which section Settings shows first; `about` when it was opened as About. */
   let settingsSection = $state<string | null>(null)
   const SIDEBAR_KEY = 'jott.sidebarHidden'
@@ -418,6 +425,48 @@
     } catch {
       // No storage: the choice lasts this run.
     }
+  }
+  /** How notes are shown (Source, Styled, Live preview, Split, Reading), the toolbar, and the split's share. */
+  const editorStore = typeof localStorage === 'undefined' ? null : localStorage
+  const storedEditor = loadEditorSettings(editorStore)
+  let editorSettings = $state<EditorSettings>(storedEditor)
+  /** The editing mode Ctrl+Shift+E returns to from the reading view. */
+  let lastEditing: ViewMode = storedEditor.mode === 'reading' ? EDITOR_DEFAULTS.mode : storedEditor.mode
+  function setEditorSettings(next: Partial<EditorSettings>) {
+    editorSettings = { ...editorSettings, ...next }
+    if (editorSettings.mode !== 'reading') lastEditing = editorSettings.mode
+    saveEditorSettings(editorStore, editorSettings)
+  }
+  /** "Make OKF concept…" was chosen for the open note. */
+  let makingOkf = $state(false)
+  $effect(() => {
+    void selected
+    makingOkf = false
+  })
+  /** The person's name in OKF (`human:<name>`), shared with the Convert to OKF review. Never guessed. */
+  let reviewer = $state(((): string => {
+    try {
+      return localStorage.getItem(REVIEWER_KEY) ?? ''
+    } catch {
+      return ''
+    }
+  })())
+  function setReviewer(name: string) {
+    reviewer = name.trim().replace(/^human:/, '').trim()
+    try {
+      localStorage.setItem(REVIEWER_KEY, reviewer)
+    } catch {
+      // No storage: the name lasts this run.
+    }
+  }
+  /** A link in the rendered note: another note opens here, a web or mail address opens outside. */
+  function openLink(goal: { kind: 'note'; rel: string } | { kind: 'external'; url: string }) {
+    if (goal.kind === 'external') {
+      void openUrl(goal.url).catch(() => (notice = `Could not open ${goal.url}.`))
+      return
+    }
+    if ((listing?.nodes ?? []).some((n) => n.rel === goal.rel)) void openNote(goal.rel)
+    else notice = `There is no note at ${goal.rel} yet.`
   }
   /** The chat beside the note (Ctrl+L): whether it is open and how wide, both remembered. */
   const CHAT_OPEN_KEY = 'jott.chatOpen'
@@ -996,16 +1045,21 @@
         setChatOpen(!chatOpen)
         return
       }
+      if (shortcut === 'toggle-reading') {
+        event.preventDefault()
+        if (selected !== null) setEditorSettings({ mode: toggleReading(editorSettings.mode, lastEditing) })
+        return
+      }
       if (shortcut === 'close-drawer') {
         // One press, one thing dismissed, topmost first — the order lives in `escapeAction`, where it is tested.
         // Closing a note while a menu still covers the vault reads as throwing work away to hide an overlay.
         const step = escapeAction({
           paletteOpen,
-          menuOpen: menu !== null || statusOpen || vaultMenuOpen || noteMenuOpen,
+          menuOpen: menu !== null || statusOpen || vaultMenuOpen || noteMenuOpen || okfMenuOpen,
           settingsOpen: showSettings,
           aboutOpen: false,
           // Both kinds of asking count: a rename dialog and the trash confirmation are dismissed the same way.
-          dialogOpen: dialog !== null || confirmDelete !== null || showVersions || okfFor !== null,
+          dialogOpen: dialog !== null || confirmDelete !== null || showVersions || okfFor !== null || okfBundleOpen || okfImportOpen,
           drawerOpen: showDiagnostics,
           noteOpen: selected !== null,
           typing: isTypingTarget(event.target),
@@ -1016,6 +1070,7 @@
           statusOpen = false
           vaultMenuOpen = false
           noteMenuOpen = false
+          okfMenuOpen = false
         }
         else if (step === 'settings') showSettings = false
         else if (step === 'dialog') {
@@ -1024,7 +1079,7 @@
           confirmDelete = null
           dialogSaid = null
           showVersions = false
-          // The OKF dialog answers Escape itself: a review holds edits that a stray key must not throw away.
+          // The OKF dialogs answer Escape themselves: a review holds edits that a stray key must not throw away.
         } else if (step === 'drawer') showDiagnostics = false
         else if (step === 'note') closeNote()
         return
@@ -1094,6 +1149,7 @@
       versionsOn: historyState?.enabled ?? false,
       canAllowEmbeddings: cardCanAllow || consent !== null || (embeddingsOffer !== null && awaitingEmbed > 0),
       recents: recents.map((path) => ({ path, name: basename(path) })),
+      view: selected !== null ? { mode: editorSettings.mode, toolbar: editorSettings.toolbar } : undefined,
     }),
   )
 
@@ -1104,7 +1160,26 @@
       void openRecent(id.slice('recent:'.length))
       return
     }
+    if (id.startsWith('view:')) {
+      setEditorSettings({ mode: id.slice('view:'.length) as ViewMode })
+      return
+    }
     switch (id) {
+      case 'toggle-toolbar':
+        setEditorSettings({ toolbar: !editorSettings.toolbar })
+        return
+      case 'make-okf':
+        makingOkf = true
+        return
+      case 'okf-restructure':
+        if (selected !== null) okfFor = selected
+        return
+      case 'okf-import':
+        okfImportOpen = true
+        return
+      case 'okf-bundle':
+        okfBundleOpen = true
+        return
       case 'new-note':
         createInToolbar('new')
         return
@@ -1314,7 +1389,7 @@
   }
 
   /** Replace the note with the converted text the person approved, and show it in the editor at once. */
-  async function applyOkf(rel: string, text: string) {
+  async function applyOkf(rel: string, text: string, reviewed: boolean) {
     await ipc.saveNote(rel, text)
     if (rel === selected) {
       const fresh = await ipc.readNote(rel)
@@ -1322,18 +1397,18 @@
       external = { text: fresh.text, token: ++externalToken }
       keptRel = null
     }
-    notice = `${rel} is now an OKF concept, marked as reviewed by you.`
+    notice = reviewed ? `${rel} is now an OKF concept, marked as reviewed by you.` : `${rel} is now an OKF concept, not yet reviewed.`
     scheduleRelist()
   }
 
   /** Keep the original and write the converted text beside it. */
-  async function copyOkf(rel: string, text: string) {
+  async function copyOkf(rel: string, text: string, reviewed: boolean) {
     const to = copyPath(rel, new Set((listing?.nodes ?? []).map((n) => n.rel)))
     await ipc.createNote(to)
     await ipc.saveNote(to, text)
     await refresh()
     await openNote(to)
-    notice = `Saved the reviewed OKF version as ${to}; ${rel} is unchanged.`
+    notice = `Saved the ${reviewed ? 'reviewed ' : ''}OKF version as ${to}; ${rel} is unchanged.`
   }
 
   /** Counts up with every request so a late answer can be recognised as late. */
@@ -1987,7 +2062,13 @@
       onchat={() => setChatOpen(!chatOpen)}
       stamp={selectedRow && selectedRow.kind === 'Note' ? { tone: selectedRow.tone, title: selectedRow.title } : null}
       onokf={selected !== null && !selectedIsGenerated && !(note?.readonly ?? false) ? () => (okfFor = selected) : null}
+      onmakeokf={selected !== null && !selectedIsGenerated && !(note?.readonly ?? false) ? () => (makingOkf = true) : null}
+      onokfimport={listing !== null ? () => (okfImportOpen = true) : null}
+      onokfbundle={listing !== null ? () => (okfBundleOpen = true) : null}
+      mode={editorSettings.mode}
+      onmode={(mode) => setEditorSettings({ mode })}
       bind:menuOpen={noteMenuOpen}
+      bind:okfOpen={okfMenuOpen}
     />
 
     {#if selected === null}
@@ -2032,6 +2113,17 @@
           })()
         }}
         onkeep={() => (keptRel = selected)}
+        mode={editorSettings.mode}
+        toolbar={editorSettings.toolbar}
+        lineNumbersOn={editorSettings.lineNumbers}
+        split={editorSettings.split}
+        onsplit={(share) => setEditorSettings({ split: share })}
+        {makingOkf}
+        onmakingdone={() => (makingOkf = false)}
+        {reviewer}
+        onreviewer={setReviewer}
+        onopenlink={openLink}
+        onerror={(message) => (notice = message)}
       />
     {/if}
   </section>
@@ -2258,6 +2350,10 @@
       mode={searchMode}
       prefix={prefixOn}
       rerank={rerankOn}
+      editor={editorSettings}
+      oneditor={setEditorSettings}
+      {reviewer}
+      onreviewer={setReviewer}
       {reranker}
       {rerankerInstalling}
       {embedding}
@@ -2293,13 +2389,46 @@
       rel={okfFor}
       files={(listing?.nodes ?? []).filter((n) => n.kind !== 'Folder').map((n) => n.rel)}
       loadText={() => okfText(okfFor ?? '')}
-      onapply={(text) => applyOkf(okfFor ?? '', text)}
-      oncopy={(text) => copyOkf(okfFor ?? '', text)}
+      onapply={(text, reviewed) => applyOkf(okfFor ?? '', text, reviewed)}
+      oncopy={(text, reviewed) => copyOkf(okfFor ?? '', text, reviewed)}
       onendpoints={() => {
         okfFor = null
         void openSettings('endpoints')
       }}
       onclose={() => (okfFor = null)}
+    />
+  {/if}
+
+  {#if okfBundleOpen}
+    <OkfBundleDialog
+      folders={(listing?.nodes ?? []).filter((n) => n.kind === 'Folder').map((n) => n.rel)}
+      current={selected}
+      onopen={(rel) => {
+        okfBundleOpen = false
+        void openNote(rel)
+      }}
+      onchanged={() => void refresh()}
+      onclose={() => (okfBundleOpen = false)}
+    />
+  {/if}
+
+  {#if okfImportOpen}
+    <OkfImportDialog
+      current={selected}
+      onbundle={() => {
+        okfImportOpen = false
+        okfBundleOpen = true
+      }}
+      onendpoints={() => {
+        okfImportOpen = false
+        void openSettings('endpoints')
+      }}
+      onwritten={async (written) => {
+        await refresh()
+        notice = `Imported ${written.concepts.length} concept${written.concepts.length === 1 ? '' : 's'} as unverified OKF.`
+        if (written.concepts[0]) await openNote(written.concepts[0])
+      }}
+      onclose={() => (okfImportOpen = false)}
     />
   {/if}
 

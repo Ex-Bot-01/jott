@@ -80,9 +80,17 @@ describe('commandList', () => {
   it('offers versions only where they are switched on', () => {
     expect(ids({ ...base, versionsOn: false })).not.toContain('versions')
   })
+  it('offers every view but the current one, and making a concept only for a note of your own', () => {
+    const list = ids({ ...base, view: { mode: 'split', toolbar: true } })
+    expect(list).toEqual(expect.arrayContaining(['view:live', 'view:styled', 'view:source', 'view:reading', 'toggle-toolbar', 'make-okf']))
+    expect(list).not.toContain('view:split')
+    expect(ids({ ...base, noteEditable: false, view: { mode: 'live', toolbar: false } })).not.toContain('make-okf')
+    expect(ids({ ...base, noteOpen: false, noteEditable: false })).not.toContain('view:reading')
+  })
   it('offers creating and indexing only with a folder open', () => {
     const none = ids({ ...base, vaultOpen: false, noteEditable: false, noteOpen: false })
     expect(none).not.toContain('new-note')
+    expect(none).not.toContain('okf-import')
     expect(none).not.toContain('index-now')
     expect(none).toContain('open-folder')
     expect(none).toContain('settings')

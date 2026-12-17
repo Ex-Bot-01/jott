@@ -7,6 +7,7 @@
  */
 
 import type { NodeEntry } from './ipc'
+import type { ViewMode } from './editorMode'
 
 export type PaletteMode = 'search' | 'commands'
 
@@ -78,6 +79,12 @@ export type CommandId =
   | 'diagnostics'
   | 'index-now'
   | 'allow-embeddings'
+  | `view:${ViewMode}`
+  | 'toggle-toolbar'
+  | 'make-okf'
+  | 'okf-restructure'
+  | 'okf-import'
+  | 'okf-bundle'
   | `recent:${string}`
 
 export interface Command {
@@ -97,7 +104,17 @@ export interface CommandFacts {
   canAllowEmbeddings: boolean
   /** Folders the registry remembers, the open one excluded. */
   recents: { path: string; name: string }[]
+  /** How the open note is shown, for the view commands; absent where nothing is open. */
+  view?: { mode: ViewMode; toolbar: boolean }
 }
+
+const VIEW_COMMANDS: { mode: ViewMode; label: string; keys?: string }[] = [
+  { mode: 'live', label: 'Live preview: markers hidden except where you type' },
+  { mode: 'styled', label: 'Styled markdown: markers faded' },
+  { mode: 'source', label: 'Source: the raw markdown' },
+  { mode: 'split', label: 'Split view: source beside the rendered note' },
+  { mode: 'reading', label: 'Reading view', keys: 'Ctrl Shift E' },
+]
 
 /** Every command that can run right now, in the order the palette lists them before anything is typed. A command that
  *  would only be refused is left out rather than shown disabled: the palette is a list of things to do. */
@@ -114,6 +131,20 @@ export function commandList(facts: CommandFacts): Command[] {
     if (facts.versionsOn) list.push({ id: 'versions', label: 'Show earlier versions…' })
   }
   if (facts.noteOpen) list.push({ id: 'close', label: 'Close note', keys: 'Ctrl W' })
+  if (facts.noteOpen && facts.view) {
+    for (const view of VIEW_COMMANDS) {
+      if (view.mode !== facts.view.mode) list.push({ id: `view:${view.mode}`, label: view.label, keys: view.keys })
+    }
+    list.push({ id: 'toggle-toolbar', label: facts.view.toolbar ? 'Hide the formatting toolbar' : 'Show the formatting toolbar' })
+  }
+  if (facts.noteEditable) {
+    list.push({ id: 'make-okf', label: 'OKF fields of this note…' })
+    list.push({ id: 'okf-restructure', label: 'Restructure this note as OKF with AI…' })
+  }
+  if (facts.vaultOpen) {
+    list.push({ id: 'okf-import', label: 'Import as OKF…' })
+    list.push({ id: 'okf-bundle', label: 'OKF bundle…' })
+  }
   if (facts.vaultOpen) list.push({ id: 'chat', label: 'Ask your notes', keys: 'Ctrl L' })
   list.push({ id: 'toggle-sidebar', label: 'Show or hide the sidebar', keys: 'Ctrl \\' })
   if (facts.vaultOpen) list.push({ id: 'index-now', label: 'Index now' })

@@ -5,6 +5,7 @@
   import Icon from './Icon.svelte'
   import { displayName, folderOf } from './palette'
   import type { MarkerTone } from './tree'
+  import { MODE_LABEL, MODE_TITLE, VIEW_MODES, type ViewMode } from './editorMode'
 
   let {
     rel,
@@ -23,7 +24,13 @@
     onchat = () => {},
     stamp = null,
     onokf = null,
+    onmakeokf = null,
+    onokfimport = null,
+    onokfbundle = null,
+    mode = null,
+    onmode = () => {},
     menuOpen = $bindable(false),
+    okfOpen = $bindable(false),
   }: {
     rel: string | null
     readonly: boolean
@@ -41,16 +48,30 @@
     onchat?: () => void
     /** Whether the open note is embedded, in the tree's own words and tone. */
     stamp?: { tone: MarkerTone; title: string } | null
-    /** Convert the open note to the Open Knowledge Format. Absent where the note cannot be changed. */
+    /** Restructure the open note as an OKF concept with the chat model. Absent where the note cannot be changed. */
     onokf?: (() => void) | null
+    /** Add or edit the open note's OKF fields, without a model. Absent where the note cannot be changed. */
+    onmakeokf?: (() => void) | null
+    /** Turn documents into OKF concepts in a bundle. */
+    onokfimport?: (() => void) | null
+    /** Create or check an OKF bundle in this folder. */
+    onokfbundle?: (() => void) | null
+    /** How the open note is shown; `null` hides the switcher. */
+    mode?: ViewMode | null
+    onmode?: (mode: ViewMode) => void
     /** Held by the window too, so Escape closes this menu before anything behind it. */
     menuOpen?: boolean
+    /** The OKF button's menu; held by the window for the same reason. */
+    okfOpen?: boolean
   } = $props()
 
   function choose(run: () => void) {
     menuOpen = false
+    okfOpen = false
     run()
   }
+
+  const hasOkf = $derived(onmakeokf !== null || onokf !== null || onokfimport !== null || onokfbundle !== null)
 </script>
 
 <div class="top" data-testid="top-bar">
@@ -74,18 +95,20 @@
       </span>
     {/if}
     <span class="grow"></span>
-    {#if onokf && !readonly}
-      <button
-        type="button"
-        class="okf"
-        data-testid="convert-okf"
-        title="Convert this note to the Open Knowledge Format with the chat model. You see the result before anything changes."
-        onclick={onokf}
-      >
-        <Icon name="convert" />
-        <span>OKF</span>
-      </button>
+    {#if mode}
+      <div class="modes" role="radiogroup" aria-label="How the note is shown" data-testid="view-modes">
+        {#each VIEW_MODES as each (each)}
+          <button
+            type="button"
+            role="radio"
+            data-view={each}
+            aria-checked={mode === each}
+            title={MODE_TITLE[each]}
+            onclick={() => onmode(each)}>{MODE_LABEL[each]}</button>
+        {/each}
+      </div>
     {/if}
+    {@render okfButton()}
     {@render chatButton()}
     <button
       type="button"
@@ -97,6 +120,7 @@
       aria-expanded={menuOpen}
       onclick={(event) => {
         event.stopPropagation()
+      okfOpen = false
         menuOpen = !menuOpen
       }}
     >
@@ -119,9 +143,57 @@
     {/if}
   {:else}
     <span class="grow"></span>
+    {@render okfButton()}
     {@render chatButton()}
   {/if}
 </div>
+
+{#snippet okfButton()}
+  {#if hasOkf}
+    <button
+      type="button"
+      class="okf"
+      data-testid="convert-okf"
+      title="Open Knowledge Format: give this note OKF fields, restructure it, import documents, or check a bundle"
+      aria-haspopup="menu"
+      aria-expanded={okfOpen}
+      onclick={(event) => {
+        event.stopPropagation()
+        menuOpen = false
+        okfOpen = !okfOpen
+      }}
+    >
+      <Icon name="convert" />
+      <span>OKF</span>
+    </button>
+  {/if}
+  {#if okfOpen}
+    <div class="catch" role="presentation" onclick={() => (okfOpen = false)}></div>
+    <div class="menu card okf-menu" role="menu" data-testid="okf-menu">
+      {#if onmakeokf}
+        <button type="button" role="menuitem" class="flat" data-testid="okf-menu-fields" onclick={() => choose(onmakeokf)}>
+          <span>OKF fields…<small>Type, title, description and tags at the top. The text is not changed.</small></span>
+        </button>
+      {/if}
+      {#if onokf}
+        <button type="button" role="menuitem" class="flat" data-testid="okf-menu-restructure" onclick={() => choose(onokf)}>
+          <span>Restructure with AI…<small>The chat model rewrites the note as a concept; you review it first.</small></span>
+        </button>
+      {/if}
+      {#if (onmakeokf || onokf) && (onokfimport || onokfbundle)}<div class="rule"></div>{/if}
+      {#if onokfimport}
+        <button type="button" role="menuitem" class="flat" data-testid="okf-menu-import" onclick={() => choose(onokfimport)}>
+          <span>Import as OKF…<small>Turn documents, web pages or notes into concepts in a bundle.</small></span>
+        </button>
+      {/if}
+      {#if onokfbundle}
+        <button type="button" role="menuitem" class="flat" data-testid="okf-menu-bundle" onclick={() => choose(onokfbundle)}>
+          <span>OKF bundle…<small>Create a bundle, check it, refresh its indexes.</small></span>
+        </button>
+      {/if}
+    </div>
+  {/if}
+{/snippet}
 
 {#snippet chatButton()}
   <button
@@ -213,6 +285,31 @@
   .icon.on {
     color: var(--accent);
   }
+  .modes {
+    display: inline-flex;
+    padding: 2px;
+    gap: 1px;
+    border-radius: 7px;
+    background: var(--hover);
+  }
+  .modes button {
+    height: 1.5rem;
+    padding: 0 0.55rem;
+    border: 0;
+    border-radius: 5px;
+    background: none;
+    color: var(--muted);
+    font-size: 12px;
+    white-space: nowrap;
+  }
+  .modes button:hover {
+    color: var(--ink);
+  }
+  .modes button[aria-checked='true'] {
+    background: var(--paper);
+    color: var(--ink);
+    box-shadow: 0 1px 2px rgb(0 0 0 / 12%);
+  }
   .catch {
     position: fixed;
     inset: 0;
@@ -244,6 +341,18 @@
     height: 1px;
     background: var(--line);
     margin: 4px 6px;
+  }
+  .okf-menu {
+    width: 21rem;
+  }
+  .okf-menu span {
+    display: grid;
+    gap: 1px;
+  }
+  .okf-menu small {
+    color: var(--faint);
+    font-size: 11.5px;
+    white-space: normal;
   }
   @media (prefers-color-scheme: dark) {
     .phase[data-phase='dirty'],

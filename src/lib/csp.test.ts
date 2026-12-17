@@ -1,6 +1,7 @@
 // The shipped window used to run with `"csp": null` — no document policy at all, on a page that holds the whole
-// vault behind `window.__TAURI_INTERNALS__.invoke`. Nothing in `src/` renders a stranger's markup (there is no
-// `{@html}` anywhere), so today there is nothing to inject; this file is about keeping it that way, because two
+// vault behind `window.__TAURI_INTERNALS__.invoke`. The one place that renders a note's markup is the preview
+// (`Preview.svelte`), and what it renders was sanitised by core first (`crates/jott-core/src/render.rs`, an
+// allow-list through `ammonia`); this file is about keeping that the only door, because two
 // decisions make the window more open than it looks:
 //
 // * the bridge is on the page object, not bundled away — any script that ever runs in this document can call every
@@ -15,7 +16,8 @@
 // dev is unaffected: with `devUrl` set the page comes from Vite and Tauri never sees it. What these pins hold is
 // the string, and the two facts inside it that are easy to get wrong.
 
-import { readFileSync } from 'node:fs'
+import { readdirSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 
@@ -79,6 +81,17 @@ describe('the document policy the shipped window runs under', () => {
 })
 
 describe('the page the policy is applied to', () => {
+  it('renders markup in one component only, and only what core sanitised', () => {
+    // `{@html}` anywhere else would be a second door for a note's own HTML. The preview's markup comes from
+    // `render_markdown`, which runs every note through an allow-list before the page sees it.
+    const dir = fileURLToPath(new URL('.', import.meta.url))
+    const withHtml = readdirSync(dir)
+      .filter((name) => name.endsWith('.svelte'))
+      .filter((name) => readFileSync(join(dir, name), 'utf8').includes('{@html'))
+    expect(withHtml).toEqual(['Preview.svelte'])
+    const app = readFileSync(fileURLToPath(new URL('../App.svelte', import.meta.url)), 'utf8')
+    expect(app).not.toContain('{@html')
+  })
   it('loads nothing from outside its own bundle', () => {
     // A remote `<script src>` or `<link href>` would need the policy widened, and would be the beginning of a
     // supply chain in an app that has no reason to have one. Checked as text because `index.html` is also the boot

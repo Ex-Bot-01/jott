@@ -6,6 +6,7 @@
 
 pub mod local;
 pub mod okf;
+pub mod okf_fields;
 mod service;
 mod session;
 pub use service::{place, Allowed, ChatConfig, ChatFailure, ChatService, ChatSettingsDto, ChatStatus, Here, HostAsk, OkfDraft, Place, TurnDto};

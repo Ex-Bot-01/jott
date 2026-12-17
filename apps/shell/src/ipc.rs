@@ -881,6 +881,138 @@ pub fn okf_verify(text: String, reviewer: String) -> Result<String, ChatFailure>
         .map_err(|message| ChatFailure { kind: "malformed", message, hosts: Vec::new() })
 }
 
+// ---- The editor: the rendered view, and the OKF fields of the note on screen. All pure: text in, text out. ----
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
+}
+
+fn okf_failure(message: String) -> ChatFailure {
+    ChatFailure { kind: "malformed", message, hosts: Vec::new() }
+}
+
+/// The note as sanitised HTML for the reading and split views.
+#[tauri::command]
+pub fn render_markdown(text: String) -> jott_core::render::Rendered {
+    jott_core::render::render(&text)
+}
+
+#[tauri::command]
+pub fn okf_fields(text: String) -> jott_core::chat::okf_fields::Fields {
+    jott_core::chat::okf_fields::fields(&text, now_ms())
+}
+
+/// The text with the panel's changes; the window puts it into the editor, which saves it the usual way.
+#[tauri::command]
+pub fn okf_set_fields(text: String, edits: Vec<jott_core::chat::okf_fields::FieldEdit>) -> Result<String, ChatFailure> {
+    jott_core::chat::okf_fields::set_fields(&text, &edits).map_err(okf_failure)
+}
+
+#[tauri::command]
+pub fn okf_make_concept(
+    text: String,
+    edits: Vec<jott_core::chat::okf_fields::FieldEdit>,
+    author: Option<String>,
+    rel: Option<String>,
+    files: Option<Vec<String>>,
+) -> Result<String, ChatFailure> {
+    let at = jott_core::chat::local::rfc3339_utc(now_ms());
+    let files = files.unwrap_or_default();
+    let links = rel.as_deref().map(|rel| jott_core::chat::okf::Within { rel, files: &files });
+    jott_core::chat::okf_fields::make_concept(&text, &edits, author.as_deref(), &at, links).map_err(okf_failure)
+}
+
+/// The text to save when the person accepts a converted note. `reviewer` records their review too, only when they
+/// ticked that; otherwise the note stays unverified, as everything a model wrote is until someone checks it.
+#[tauri::command]
+pub fn okf_accept(text: String, original: String, reviewer: Option<String>) -> Result<String, ChatFailure> {
+    let at = jott_core::chat::local::rfc3339_utc(now_ms());
+    jott_core::chat::okf::accept(&text, &original, reviewer.as_deref(), &at).map_err(okf_failure)
+}
+
+/// The note's `[[wikilinks]]` as standard Markdown links, and the ones that could mean more than one file.
+#[tauri::command]
+pub fn okf_convert_wikilinks(text: String, rel: String, files: Vec<String>) -> jott_core::chat::okf::Converted {
+    jott_core::chat::okf::convert_wikilinks(&text, jott_core::chat::okf::Within { rel: &rel, files: &files })
+}
+
+/// The model's suggestion for a note's type, title, description and tags. The window asks first, naming the host.
+#[tauri::command]
+pub async fn okf_suggest_fields(rel: String, text: String, app: State<'_, App>) -> Result<jott_core::chat::okf::Suggestion, ChatFailure> {
+    let types = match app.current() {
+        Ok(session) => {
+            let root = session.vault().to_path_buf();
+            match jott_core::okf::bundle::bundle_for(&root, &rel) {
+                Some(bundle) => jott_core::okf::import::existing(&root, &bundle.rel).1,
+                None => jott_core::okf::import::existing(&root, rel.rsplit_once('/').map_or("", |(dir, _)| dir)).1,
+            }
+        }
+        Err(_) => Vec::new(),
+    };
+    let chat = app.chat.clone();
+    chat.suggest_okf_fields(&rel, &text, &types).await
+}
+
+// ---- OKF bundles: a folder in the vault with its own index.md and log.md. ----
+
+fn vault_root(app: &App) -> Result<PathBuf, ChatFailure> {
+    app.current().map(|s| s.vault().to_path_buf()).map_err(|_| okf_failure("Open a folder first.".to_string()))
+}
+
+fn today() -> String {
+    jott_core::chat::local::rfc3339_utc(now_ms())[..10].to_string()
+}
+
+#[tauri::command]
+pub fn okf_bundles(app: State<'_, App>) -> Result<Vec<jott_core::okf::bundle::Bundle>, ChatFailure> {
+    Ok(jott_core::okf::bundle::find_bundles(&vault_root(&app)?))
+}
+
+#[tauri::command]
+pub fn okf_bundle_init(bundle: jott_core::okf::bundle::NewBundle, app: State<'_, App>) -> Result<jott_core::okf::bundle::Bundle, ChatFailure> {
+    jott_core::okf::bundle::init_bundle(&vault_root(&app)?, &bundle, &today()).map_err(okf_failure)
+}
+
+#[tauri::command]
+pub fn okf_bundle_check(bundle: String, app: State<'_, App>) -> Result<jott_core::okf::bundle::Report, ChatFailure> {
+    jott_core::okf::bundle::check_bundle(&vault_root(&app)?, &bundle, now_ms()).map_err(okf_failure)
+}
+
+#[tauri::command]
+pub fn okf_bundle_refresh(bundle: String, app: State<'_, App>) -> Result<Vec<String>, ChatFailure> {
+    jott_core::okf::bundle::refresh_indexes(&vault_root(&app)?, &bundle).map_err(okf_failure)
+}
+
+/// Reads documents for import on this machine. Files are read from disk; a URL is fetched directly, nothing else.
+#[tauri::command]
+pub async fn okf_import_read(paths: Vec<String>, urls: Vec<String>) -> Vec<jott_core::okf::import::Read> {
+    jott_core::okf::import::read(paths, urls).await
+}
+
+/// The model's proposal for the documents read. The window asks first, naming the host. Nothing is written.
+#[tauri::command]
+pub async fn okf_import_propose(
+    mut request: jott_core::okf::import::Request,
+    app: State<'_, App>,
+) -> Result<jott_core::okf::import::Proposal, ChatFailure> {
+    let root = vault_root(&app)?;
+    (request.existing, request.types) = jott_core::okf::import::existing(&root, &request.bundle);
+    let chat = app.chat.clone();
+    chat.propose_okf_import(&request, now_ms()).await
+}
+
+/// Writes the concepts the person accepted: new files only, the originals they cite, a log entry and the indexes.
+#[tauri::command]
+pub fn okf_import_write(accepted: jott_core::okf::import::Accepted, app: State<'_, App>) -> Result<jott_core::okf::import::Written, ChatFailure> {
+    jott_core::okf::import::write(&vault_root(&app)?, &accepted, &today()).map_err(okf_failure)
+}
+
+#[tauri::command]
+pub fn okf_stamp_generated(text: String, author: String) -> Result<String, ChatFailure> {
+    let at = jott_core::chat::local::rfc3339_utc(now_ms());
+    jott_core::chat::okf_fields::stamp_generated(&text, &author, &at).map_err(okf_failure)
+}
+
 // ---- Settings → Endpoints: one token for every endpoint, or one each. ----
 
 fn token_failure(e: jott_core::llm::SecretError) -> ChatFailure {

@@ -23,5 +23,5 @@ export default defineConfig({
       { find: '@tauri-apps/plugin-opener', replacement: dev('harnessOpener.ts') },
     ],
   },
-  server: { port: 5199, strictPort: true, host: '127.0.0.1' },
+  server: { port: 5199, strictPort: true, host: '127.0.0.1', watch: { ignored: ['**/target/**'] } },
 })

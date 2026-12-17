@@ -37,6 +37,10 @@ about asterisks, and somebody who does not know that `_italic_` is a thing.
 Rendered preview, hidden markers, a rich-text model, tables, images, front matter, link autocomplete or a URL dialog,
 spellcheck, touch gestures.
 
+*(Amended 2026-12-15: a rendered preview, a Live preview view with hidden markers, a top toolbar with tables and
+footnotes, and an OKF frontmatter panel were added — see `2026-12-15-views-toolbar-okf-panel-design.md`. A rich-text
+model is still ruled out.)*
+
 ## Anti-goals
 
 - A save that rewrites bytes nobody touched. §14's conflict detection compares the hash of what Jott wrote against the

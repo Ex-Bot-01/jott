@@ -68,8 +68,40 @@ export function shrinkWarning(original: string, converted: string): string | nul
 
 /** The question before the note leaves the computer: which note, which model, and where that model is. */
 export function confirmSentence(name: string, model: string, host: string | null | undefined, place: Place | null | undefined): string {
-  const where = host ? ` at ${host}${place ? ` (${placeWords(place)})` : ''}` : ''
-  return `Jott sends the text of ${name} to ${model}${where}, which rewrites it as an Open Knowledge Format concept: frontmatter with a type, a title, a description and tags, and standard links. You review and edit the result, and nothing changes until you accept it.`
+  return `Jott sends the text of ${name} to ${model}${hostWords(host, place)}, which rewrites it as an Open Knowledge Format concept: frontmatter with a type, a title, a description and tags, and standard links. You review and edit the result, and nothing changes until you accept it.`
+}
+
+function hostWords(host: string | null | undefined, place: Place | null | undefined): string {
+  return host ? ` at ${host}${place ? ` (${placeWords(place)})` : ''}` : ''
+}
+
+/** What "Suggest with AI" in the OKF form says before the note leaves. */
+export function suggestSentence(name: string, model: string, host: string | null | undefined, place: Place | null | undefined): string {
+  return `Jott sends the text of ${name} to ${model}${hostWords(host, place)} for a type, a title, a description and tags. They fill the form; the note is not rewritten, and nothing changes until you make the concept.`
+}
+
+/** What Import as OKF says before the documents leave. */
+export function importSentence(count: number, model: string, host: string | null | undefined, place: Place | null | undefined): string {
+  const what = count === 1 ? 'the text read from 1 document' : `the text read from ${count} documents`
+  return `Jott sends ${what} to ${model}${hostWords(host, place)}, which proposes OKF concepts from it. You review and edit every concept, and nothing is written until you import them.`
+}
+
+/** How many `[[wikilinks]]` (and `![[embeds]]`) a note has outside fenced and inline code: what "Convert wikilinks"
+ *  would touch. */
+export function countWikilinks(text: string): number {
+  let count = 0
+  let fence: string | null = null
+  for (const line of text.split(/\r?\n/)) {
+    const marker = /^\s{0,3}(`{3,}|~{3,})/.exec(line)?.[1]
+    if (marker) {
+      if (fence === null) fence = marker[0]
+      else if (marker[0] === fence) fence = null
+      continue
+    }
+    if (fence !== null) continue
+    count += (line.replace(/`[^`]*`/g, '').match(/\[\[[^\]\n]+\]\]/g) ?? []).length
+  }
+  return count
 }
 
 /** Where "Save as a copy" puts the converted note: beside the original, named so it sorts next to it. */

@@ -29,10 +29,15 @@ import type {
   EmbedServerView,
 } from '../lib/ipc'
 import { localDay } from '../lib/today'
+import type { FieldEdit } from '../lib/ipc'
+import { fakeMakeConcept, fakeOkfFields, fakeRender, fakeSetFields, fakeStampGenerated } from './fakeEditor'
 import { bus, fixtureVault, listing, scenarioFrom, vault, type Scenario } from './harnessState'
 
 const scenario: Scenario = scenarioFrom(typeof location === 'undefined' ? '' : location.search)
 const started = Date.now()
+
+// The harness provides the desktop commands in memory, so mount the editor rather than the launch instructions.
+export function isTauri(): boolean { return true }
 
 function later<T>(value: T, ms = 40): Promise<T> {
   return new Promise((resolve) => setTimeout(() => resolve(value), ms))
@@ -750,6 +755,115 @@ export async function invoke<T>(cmd: string, args: Record<string, unknown> = {})
       }
       case 'okf_cancel':
         return false
+      case 'render_markdown':
+        return fakeRender(String(args.text ?? ''))
+      case 'okf_fields':
+        return fakeOkfFields(String(args.text ?? ''))
+      case 'okf_set_fields':
+        return fakeSetFields(String(args.text ?? ''), args.edits as FieldEdit[])
+      case 'okf_make_concept':
+        return fakeMakeConcept(String(args.text ?? ''), args.edits as FieldEdit[], (args.author as string | null) ?? null, new Date().toISOString().replace(/\.\d+Z$/, 'Z'))
+      case 'okf_stamp_generated':
+        return fakeStampGenerated(String(args.text ?? ''), String(args.author ?? ''), new Date().toISOString().replace(/\.\d+Z$/, 'Z'))
+      case 'okf_accept': {
+        const reviewer = (args.reviewer as string | null) ?? null
+        const text = String(args.text ?? '')
+        if (!reviewer) return text
+        const at = new Date().toISOString().replace(/\.\d+Z$/, 'Z')
+        return text.replace(/\n---\n/, `\nverified: { by: "human:${reviewer.trim()}", at: "${at}" }\n---\n`)
+      }
+      case 'okf_convert_wikilinks': {
+        let converted = 0
+        const text = String(args.text ?? '').replace(/\[\[([^\]|#]+)(?:\|([^\]]+))?\]\]/g, (_m, target: string, label?: string) => {
+          converted++
+          return `[${label ?? target}](${encodeURI(target.trim())}.md)`
+        })
+        return { text, converted, ambiguous: [] }
+      }
+      case 'okf_suggest_fields': {
+        const title = displayTitle(String(args.rel ?? 'note.md'))
+        return { type: 'Note', title, description: `${title}, suggested in the harness.`, tags: ['harness'] }
+      }
+      case 'okf_bundles':
+        return fakeBundles()
+      case 'okf_bundle_init': {
+        const b = args.bundle as { folder: string; title: string; description: string; license: string | null }
+        const folder = b.folder.trim().replace(/^\/+|\/+$/g, '')
+        if (!folder) throw 'A bundle needs its own folder, not the vault root.'
+        if (vault.find(`${folder}/index.md`)) throw `${folder}/index.md already exists.`
+        if (!vault.find(folder)) putFolder(folder)
+        const license = b.license ? `license: ${b.license}\n` : ''
+        putNote(`${folder}/index.md`, `---\nokf_version: "0.3"\ntitle: "${b.title}"\ndescription: "${b.description}"\n${license}---\n\n# ${b.title}\n\n${b.description}\n`)
+        putNote(`${folder}/log.md`, `# Log\n\n## ${localDay(new Date())}\n\n- Created the bundle.\n`)
+        return fakeBundles().find((x) => x.rel === folder)
+      }
+      case 'okf_bundle_check': {
+        const rel = String(args.bundle ?? '')
+        const concepts = vault.files.filter((f) => f.kind === 'Note' && f.rel.startsWith(`${rel}/`) && !/\/(index|log)\.md$/.test(f.rel)).length
+        const findings = vault.files
+          .filter((f) => f.kind === 'Note' && f.rel.startsWith(`${rel}/`) && !/\/(index|log)\.md$/.test(f.rel) && !/^---\n[\s\S]*?\btype:/.test(f.text))
+          .map((f) => ({ path: f.rel, line: 1, level: 'warning', code: 'W120', message: 'No type in the frontmatter, so this is not a concept.' }))
+        return { bundle: rel, okfVersion: '0.3', concepts, filesChecked: concepts + 2, errors: 0, warnings: findings.length, info: 0, findings }
+      }
+      case 'okf_bundle_refresh':
+        return [`${String(args.bundle ?? '')}/index.md`]
+      case 'okf_import_read': {
+        const paths = (args.paths as string[]) ?? []
+        const urls = (args.urls as string[]) ?? []
+        return [...paths, ...urls].map((input) => {
+          const name = input.split(/[\\/]/).pop() || input
+          const stem = name.replace(/\.[^.]+$/, '')
+          const kind = /^https?:/.test(input) ? 'html' : (name.split('.').pop() ?? 'txt').toLowerCase()
+          return {
+            input,
+            source: {
+              sourceId: stem.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'source',
+              kind,
+              origin: input,
+              fileName: name,
+              title: stem,
+              author: null,
+              modified: null,
+              markdown: `# ${stem}\n\nThe travel budget is 1200 EUR per trip.\n`,
+              sha256: '0'.repeat(64),
+              warnings: kind === 'pdf' ? ['Text only: images and scanned pages were not read.'] : [],
+            },
+            error: null,
+          }
+        })
+      }
+      case 'okf_import_propose': {
+        const request = args.request as { bundle: string; sources: { sourceId: string; title: string | null; fileName: string }[] }
+        const at = new Date().toISOString().replace(/\.\d+Z$/, 'Z')
+        const model = fakeChat.status.settings.model
+        const concepts = request.sources.map((s) => {
+          const path = `notes/${s.sourceId}.md`
+          const title = s.title ?? s.fileName
+          return {
+            path,
+            title,
+            sourceIds: [s.sourceId],
+            text: `---\ntype: "Note"\ntitle: "${title}"\ndescription: "What ${title} says, imported in the harness."\nsources:\n  - id: "${s.sourceId}"\n    title: "${title}"\n    resource: "/references/originals/${s.fileName}"\ngenerated: { by: "jott/${model}", at: "${at}" }\n---\n\nThe travel budget is 1200 EUR per trip.[^${s.sourceId}]\n\n[^${s.sourceId}]: ${title}\n`,
+            check: { errors: [], warnings: [] },
+            grounding: [],
+            exists: Boolean(vault.find(`${request.bundle}/${path}`)),
+          }
+        })
+        return { model, concepts, problems: [], warnings: [] }
+      }
+      case 'okf_import_write': {
+        const accepted = args.accepted as { bundle: string; concepts: { path: string; text: string }[] }
+        const written: string[] = []
+        for (const c of accepted.concepts) {
+          const target = `${accepted.bundle}/${c.path.replace(/^\/+/, '')}`
+          if (vault.find(target)) throw `${target} already exists.`
+          const folder = target.split('/').slice(0, -1).join('/')
+          if (folder && !vault.find(folder)) putFolder(folder)
+          putNote(target, c.text)
+          written.push(target)
+        }
+        return { concepts: written, originals: [], indexes: [`${accepted.bundle}/index.md`] }
+      }
       case 'embed_server_status':
         return fakeServer.view
       case 'embed_server_save': {
@@ -779,3 +893,31 @@ export async function invoke<T>(cmd: string, args: Record<string, unknown> = {})
 
 /** So a screenshot can say what it is a picture of, and so `Tree.svelte`'s rows are typed rather than inferred. */
 export const harness = { scenario, started, rowFor: (rel: string): NodeEntry | undefined => vault.files.find((f) => f.rel === rel) }
+
+function putNote(rel: string, text: string) {
+  const now = Date.now()
+  vault.files.push({ rel, kind: 'Note', size: text.length, mtimeMs: now, state: 'Waiting', text, diskText: text, diskMtime: now })
+}
+
+function putFolder(rel: string) {
+  const parts = rel.split('/')
+  for (let i = 1; i <= parts.length; i++) {
+    const folder = parts.slice(0, i).join('/')
+    if (!vault.find(folder)) vault.files.push({ rel: folder, kind: 'Folder', size: 0, mtimeMs: Date.now(), state: null, text: '', diskText: '', diskMtime: Date.now() })
+  }
+}
+
+/** Folders whose index.md says `okf_version`, read the way core reads them. */
+function fakeBundles() {
+  const field = (text: string, key: string) => text.match(new RegExp(`^${key}:\\s*"?([^"\\n]*)"?\\s*$`, 'm'))?.[1] ?? null
+  return vault.files
+    .filter((f) => f.kind === 'Note' && /(^|\/)index\.md$/.test(f.rel) && /^okf_version:/m.test(f.text))
+    .map((f) => ({
+      rel: f.rel.replace(/\/?index\.md$/, ''),
+      okfVersion: field(f.text, 'okf_version'),
+      title: field(f.text, 'title'),
+      description: field(f.text, 'description'),
+      license: field(f.text, 'license'),
+    }))
+    .sort((a, b) => a.rel.localeCompare(b.rel))
+}

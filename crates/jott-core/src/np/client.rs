@@ -106,7 +106,11 @@ pub(crate) fn np_command(np: &Path) -> Command {
     // `mut` is only exercised on Windows, by `creation_flags` below.
     #[cfg_attr(not(windows), allow(unused_mut))]
     let mut c = if np.extension().map(|e| e == "py").unwrap_or(false) {
+        #[cfg(windows)]
+        let mut c = Command::new("python");
+        #[cfg(not(windows))]
         let mut c = Command::new("python3");
+        c.env("PYTHONUTF8", "1");
         c.arg(np);
         c
     } else {

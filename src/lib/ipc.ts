@@ -489,6 +489,21 @@ export async function pickRerankerFile(): Promise<string | null> {
   return typeof picked === 'string' ? picked : null
 }
 
+/** The native file picker for Import as OKF. An empty list is a cancelled dialog. */
+export async function pickImportFiles(): Promise<string[]> {
+  const picked = await open({
+    directory: false,
+    multiple: true,
+    title: 'Choose documents to import as OKF',
+    filters: [
+      { name: 'Documents', extensions: ['md', 'markdown', 'txt', 'html', 'htm', 'docx', 'pptx', 'xlsx', 'pdf'] },
+      { name: 'All files', extensions: ['*'] },
+    ],
+  })
+  if (Array.isArray(picked)) return picked
+  return typeof picked === 'string' ? [picked] : []
+}
+
 /** A question with two answers, asked outside the status line. False when nobody answered. */
 export const askConfirm = (message: string, title: string) => confirm(message, { title })
 
@@ -811,3 +826,177 @@ export const okfCancel = () => invoke<boolean>('okf_cancel')
 /** The person accepted the reviewed draft: answers it with their `verified` event added. Refuses a draft that is not
  *  valid OKF. Nothing is written. */
 export const okfVerify = (text: string, reviewer: string) => invoke<string>('okf_verify', { text, reviewer })
+
+// ---- the editor's rendered view and the OKF fields of the note on screen (`render.rs`, `chat/okf_fields.rs`) ----
+
+/** The note as HTML that core has already sanitised: every top-level block carries `data-line`, task boxes are
+ *  `span.task-box[data-line]`, wikilinks are `a[data-wikilink]`, and images are links (`a.image`). */
+export interface Rendered {
+  html: string
+}
+
+export const renderMarkdown = (text: string) => invoke<Rendered>('render_markdown', { text })
+
+export interface OkfEvent {
+  by: string
+  at: string
+}
+
+export type TrustTier = 'unverified' | 'machine-confirmed' | 'human-reviewed'
+
+/** The frontmatter read as an OKF consumer reads it. `concept` is false for a plain note, which shows no panel. */
+export interface OkfFields {
+  frontmatter: boolean
+  concept: boolean
+  type: string | null
+  title: string | null
+  description: string | null
+  tags: string[]
+  status: string | null
+  resource: string | null
+  staleAfter: string | null
+  generated: OkfEvent | null
+  verified: OkfEvent[]
+  tier: TrustTier
+  reviewedBeforeChange: boolean
+  stale: boolean
+  /** Keys the panel does not edit; they are kept as written. */
+  otherKeys: string[]
+  check: { errors: string[]; warnings: string[] }
+}
+
+/** One change from the panel: `null` removes the key. */
+export interface FieldEdit {
+  key: 'type' | 'title' | 'description' | 'tags' | 'status' | 'resource' | 'stale_after'
+  value: string | string[] | null
+}
+
+export const okfFields = (text: string) => invoke<OkfFields>('okf_fields', { text })
+/** Each answers the note's new text and writes nothing: the editor takes it like typing and saves it as usual. */
+export const okfSetFields = (text: string, edits: FieldEdit[]) => invoke<string>('okf_set_fields', { text, edits })
+export const okfMakeConcept = (text: string, edits: FieldEdit[], author: string | null, rel: string | null = null, files: string[] = []) =>
+  invoke<string>('okf_make_concept', { text, edits, author, rel, files })
+export const okfStampGenerated = (text: string, author: string) => invoke<string>('okf_stamp_generated', { text, author })
+
+/** The text to save when the person accepts a converted note: their review is recorded only when `reviewer` is given,
+ *  and the original's line endings are kept. Refuses a draft that is not valid OKF. Nothing is written. */
+export const okfAccept = (text: string, original: string, reviewer: string | null) =>
+  invoke<string>('okf_accept', { text, original, reviewer })
+
+export interface OkfConverted {
+  text: string
+  converted: number
+  /** Wikilinks left as they were because more than one file has that name. */
+  ambiguous: { link: string; files: string[] }[]
+}
+
+/** The note with its `[[wikilinks]]` written as standard Markdown links. Nothing is written. */
+export const okfConvertWikilinks = (text: string, rel: string, files: string[]) =>
+  invoke<OkfConverted>('okf_convert_wikilinks', { text, rel, files })
+
+export interface OkfSuggestion {
+  type: string
+  title: string
+  description: string
+  tags: string[]
+}
+
+/** Sends the note to the chat model for its type, title, description and tags. The window asks first. */
+export const okfSuggestFields = (rel: string, text: string) => invoke<OkfSuggestion>('okf_suggest_fields', { rel, text })
+
+// ---- OKF bundles and Import as OKF (`crates/jott-core/src/okf/`) ----
+
+export interface OkfBundle {
+  /** Vault-relative folder; its `index.md` has `okf_version`. */
+  rel: string
+  okfVersion: string | null
+  title: string | null
+  description: string | null
+  license: string | null
+}
+
+export interface OkfNewBundle {
+  folder: string
+  title: string
+  description: string
+  license: string | null
+}
+
+export interface OkfFinding {
+  /** Vault-relative. */
+  path: string
+  /** 0 when the finding is about the bundle, not a line. */
+  line: number
+  level: 'error' | 'warning' | 'info'
+  code: string
+  message: string
+}
+
+export interface OkfReport {
+  bundle: string
+  okfVersion: string | null
+  concepts: number
+  filesChecked: number
+  errors: number
+  warnings: number
+  info: number
+  findings: OkfFinding[]
+}
+
+export const okfBundles = () => invoke<OkfBundle[]>('okf_bundles')
+export const okfBundleInit = (bundle: OkfNewBundle) => invoke<OkfBundle>('okf_bundle_init', { bundle })
+export const okfBundleCheck = (bundle: string) => invoke<OkfReport>('okf_bundle_check', { bundle })
+/** Regenerates the bundle's index files Jott wrote; hand-written ones are kept. Answers the files written. */
+export const okfBundleRefresh = (bundle: string) => invoke<string[]>('okf_bundle_refresh', { bundle })
+
+export interface OkfSource {
+  sourceId: string
+  kind: string
+  origin: string
+  fileName: string
+  title: string | null
+  author: string | null
+  modified: string | null
+  markdown: string
+  sha256: string
+  warnings: string[]
+}
+
+export interface OkfRead {
+  input: string
+  source: OkfSource | null
+  error: string | null
+}
+
+export interface OkfProposedConcept {
+  /** Inside the bundle, with `.md`. */
+  path: string
+  title: string
+  sourceIds: string[]
+  text: string
+  check: { errors: string[]; warnings: string[] }
+  grounding: string[]
+  exists: boolean
+}
+
+export interface OkfProposal {
+  model: string
+  concepts: OkfProposedConcept[]
+  problems: string[]
+  warnings: string[]
+}
+
+export interface OkfWritten {
+  concepts: string[]
+  originals: string[]
+  indexes: string[]
+}
+
+/** Reads files and URLs on this machine. Nothing is sent to a model. */
+export const okfImportRead = (paths: string[], urls: string[]) => invoke<OkfRead[]>('okf_import_read', { paths, urls })
+/** Sends the documents to the chat model for proposed concepts. The window asks first. Nothing is written. */
+export const okfImportPropose = (bundle: string, sources: OkfSource[]) =>
+  invoke<OkfProposal>('okf_import_propose', { request: { bundle, sources } })
+/** Writes the accepted concepts as new files, copies local originals in, and updates log.md and the indexes. */
+export const okfImportWrite = (bundle: string, concepts: { path: string; text: string }[], sources: OkfSource[]) =>
+  invoke<OkfWritten>('okf_import_write', { accepted: { bundle, concepts, sources } })

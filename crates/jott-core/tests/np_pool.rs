@@ -7,7 +7,6 @@
 mod common;
 
 use common::repo_root;
-use jott_core::np::client::NpClient;
 use jott_core::np::outcomes::{EmbedOutcome, Mode, ScanOutcome};
 use jott_core::np::pool::{Connection, NpPool};
 use jott_core::np::{NpFeatures, NpInfo, NpSource};

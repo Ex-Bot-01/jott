@@ -19,6 +19,15 @@ machine by somebody other than whoever wrote it. Private repository; MIT and pub
 | [`NOTES.md`](NOTES.md) | The decision log — what was said, what was proposed, what got measured |
 | [`tests/fixtures/README.md`](tests/fixtures/README.md) | A verbatim `np serve` transcript, and what each line proves to a client |
 
+## Run from source
+
+From the project root, after installing the [build prerequisites](docs/building-on-windows.md) and running `npm ci`:
+
+| What you want | Command | Where to use it |
+|---|---|---|
+| Edit a real folder on disk | `npm run tauri dev` | Wait for the **Jott desktop window** to open. Leave the terminal running. The Vite URL on port 5173 serves the window; opening it in a browser does not connect to your vault. |
+| Try the editor with sample notes | `npm run ui` | Open <http://127.0.0.1:5199> in a browser. This preview uses an in-memory folder; it does not read or save your files. |
+
 ## Ground rules
 
 Jott is **purely a frontend**. Nothing in `note-processor` gets edited from here — bugs found there are
