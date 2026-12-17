@@ -67,12 +67,12 @@ describe('the document policy the shipped window runs under', () => {
     expect(csp ?? '').toContain("base-uri 'none'")
   })
 
-  it('draws images only from its own bundle', () => {
-    // Jott renders no image of anybody's: the tree is text, note text goes into CodeMirror, and an image opens
-    // outside in whatever the opener plugin launches. If that ever changes — a preview pane, an inline attachment —
-    // this pin is the reminder that `asset:` or `data:` has to be added deliberately, with the reason next to it.
+  it('draws images only from its own bundle and verified local vault blobs', () => {
+    // Vault raster images (PNG/JPEG/GIF/WebP) are read behind `PathGuard` and raster signature checks in core and
+    // handed to `Preview.svelte` / `Palette.svelte` as local `blob:` URLs; `http(s):` and `data:` stay blocked so
+    // opening a note can never fetch a remote tracking pixel or render inline SVG script.
     expect(csp ?? '').toMatch(/img-src[^;]*/)
-    expect((csp ?? '').match(/img-src([^;]*)/)![1].trim()).toBe("'self'")
+    expect((csp ?? '').match(/img-src([^;]*)/)![1].trim()).toBe("'self' blob:")
   })
 
   it('falls back to default-src for anything not named', () => {

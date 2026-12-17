@@ -82,6 +82,15 @@ impl Stamps {
         Stamps { vault: to_abs(vault), file, files }
     }
 
+    /// An in-memory empty stamp set for read-only walks that only care about paths and file kinds.
+    pub fn empty(vault: &Path) -> Stamps {
+        Stamps {
+            vault: to_abs(vault),
+            file: PathBuf::new(),
+            files: BTreeMap::new(),
+        }
+    }
+
     pub fn vault(&self) -> &Path {
         &self.vault
     }

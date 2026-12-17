@@ -383,6 +383,13 @@ pub struct Hit {
     pub rerank_rank_before: Option<u32>,
     #[serde(default)]
     pub rerank_rank_after: Option<u32>,
+    /// For an image hit (`kind == "image"`), the primary live note linking it and the full set of live linking notes.
+    #[serde(default)]
+    pub source_note: Option<String>,
+    #[serde(default)]
+    pub linked_notes: Vec<String>,
+    #[serde(default)]
+    pub linked_from: u32,
 }
 
 /// np 0.7.0's `rerank` object on a search answer: whether the stage ran, and np's token for why not. Absent from an
@@ -826,4 +833,39 @@ pub fn items_answer(value: &Value) -> Result<ItemsAnswer, NpFault> {
             items: raw.items,
         })
         .map_err(|e| shape_fault("items.list", e))
+}
+
+// ---------------------------------------------------------------- links.list
+
+/// One resolved prose link edge from `np`'s `links.list` (F48).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub struct LinkEdge {
+    pub src: String,
+    pub dst: String,
+    pub kind: String,
+    pub target: String,
+    pub line: u32,
+}
+
+/// One unresolved or ambiguous prose link from `np`'s `links.list` (F48).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub struct UnresolvedLink {
+    pub src: String,
+    pub kind: String,
+    pub target: String,
+    pub line: u32,
+}
+
+/// `links.list`'s answer.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub struct LinksAnswer {
+    pub indexed: bool,
+    #[serde(default)]
+    pub edges: Vec<LinkEdge>,
+    #[serde(default)]
+    pub unresolved: Vec<UnresolvedLink>,
+}
+
+pub fn links_answer(value: &Value) -> Result<LinksAnswer, NpFault> {
+    serde_json::from_value::<LinksAnswer>(value.clone()).map_err(|e| shape_fault("links.list", e))
 }

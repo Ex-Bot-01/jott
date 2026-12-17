@@ -1050,3 +1050,50 @@ pub async fn tokens_set_shared_token(token: Option<String>, app: State<'_, App>)
     tokens_changed(&app).await;
     Ok(app.tokens.status())
 }
+
+// ---- Links, link-rewriting, vault images, tags, and Reveal in Explorer ----
+
+#[tauri::command]
+pub async fn list_links(rel: Option<String>, app: State<'_, App>) -> Result<jott_core::ipc::NoteLinksViewDto, IpcError> {
+    app.current()?.list_links(rel.as_deref()).await
+}
+
+#[tauri::command]
+pub async fn preview_relink(from: String, to: String, app: State<'_, App>) -> Result<jott_core::ipc::RelinkPlanDto, IpcError> {
+    let session = app.current()?;
+    let asked_for = to.clone();
+    tauri::async_runtime::spawn_blocking(move || session.preview_relink(&from, &to))
+        .await
+        .map_err(|e| IpcError::io(&asked_for, e))?
+}
+
+#[tauri::command]
+pub async fn apply_relink(edits: Vec<jott_core::ipc::LinkRewriteDto>, app: State<'_, App>) -> Result<Vec<String>, IpcError> {
+    let session = app.current()?;
+    tauri::async_runtime::spawn_blocking(move || session.apply_relink(&edits))
+        .await
+        .map_err(|e| IpcError::io("relink", e))?
+}
+
+#[tauri::command]
+pub fn save_image_asset(name: String, base64: String, app: State<'_, App>) -> Result<jott_core::ipc::SavedImageDto, IpcError> {
+    app.current()?.save_image_asset(&name, &base64)
+}
+
+#[tauri::command]
+pub fn read_vault_image(rel: String, app: State<'_, App>) -> Result<jott_core::ipc::VaultImageDto, IpcError> {
+    app.current()?.read_vault_image(&rel)
+}
+
+#[tauri::command]
+pub async fn vault_index_extras(app: State<'_, App>) -> Result<jott_core::ipc::VaultIndexExtrasDto, IpcError> {
+    let session = app.current()?;
+    tauri::async_runtime::spawn_blocking(move || session.vault_index_extras())
+        .await
+        .map_err(|e| IpcError::io("vault", e))?
+}
+
+#[tauri::command]
+pub fn resolve_entry_path(rel: Option<String>, app: State<'_, App>) -> Result<String, IpcError> {
+    app.current()?.resolve_entry_path(rel.as_deref())
+}

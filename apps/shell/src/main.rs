@@ -133,6 +133,13 @@ fn main() {
             ipc::tokens_status,
             ipc::tokens_set_shared,
             ipc::tokens_set_shared_token,
+            ipc::list_links,
+            ipc::preview_relink,
+            ipc::apply_relink,
+            ipc::save_image_asset,
+            ipc::read_vault_image,
+            ipc::vault_index_extras,
+            ipc::resolve_entry_path,
             ipc::flush_on_close
         ])
         .setup(|app| {

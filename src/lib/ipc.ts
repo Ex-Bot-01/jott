@@ -80,6 +80,9 @@ export interface SearchHit {
   rerankScore: number | null
   rerankRankBefore: number | null
   rerankRankAfter: number | null
+  sourceNote?: string | null
+  linkedNotes?: string[]
+  linkedFrom?: number
 }
 
 /** What the rerank stage did with one answer. `reason` is np's token (`disabled`, `no-candidates`, …) or Jott's own
@@ -1000,3 +1003,95 @@ export const okfImportPropose = (bundle: string, sources: OkfSource[]) =>
 /** Writes the accepted concepts as new files, copies local originals in, and updates log.md and the indexes. */
 export const okfImportWrite = (bundle: string, concepts: { path: string; text: string }[], sources: OkfSource[]) =>
   invoke<OkfWritten>('okf_import_write', { accepted: { bundle, concepts, sources } })
+
+// ---- Links, safe rename/move relinking, vault images, tags, and Reveal in Explorer ----
+
+export interface Backlink {
+  src: string
+  line: number
+  kind: string
+  target: string
+  snippet: string
+}
+
+export interface OutgoingLink {
+  dst: string | null
+  line: number
+  kind: string
+  target: string
+}
+
+export interface UnresolvedLink {
+  src: string
+  line: number
+  kind: string
+  target: string
+  snippet: string
+}
+
+export interface NoteLinksView {
+  indexed: boolean
+  incoming: Backlink[]
+  outgoing: OutgoingLink[]
+  unresolved: UnresolvedLink[]
+}
+
+export interface LinkRewrite {
+  id: string
+  src: string
+  line: number
+  colStart: number
+  colEnd: number
+  before: string
+  after: string
+  ambiguous: boolean
+  snippet: string
+}
+
+export interface RelinkPlan {
+  from: string
+  to: string
+  edits: LinkRewrite[]
+}
+
+export interface SavedImage {
+  rel: string
+  alt: string
+  deduplicated: boolean
+}
+
+export interface VaultImage {
+  rel: string
+  mime: string
+  base64: string
+  size: number
+}
+
+export interface ImageCatalogEntry {
+  rel: string
+  name: string
+  size: number
+  mtimeMs: number | null
+  altTexts: string[]
+  linkedNotes: string[]
+}
+
+export interface TagEntry {
+  tag: string
+  count: number
+  notes: string[]
+}
+
+export interface VaultIndexExtras {
+  images: ImageCatalogEntry[]
+  tags: TagEntry[]
+}
+
+export const listLinks = (rel: string | null = null) => invoke<NoteLinksView>('list_links', { rel })
+export const previewRelink = (from: string, to: string) => invoke<RelinkPlan>('preview_relink', { from, to })
+export const applyRelink = (edits: LinkRewrite[]) => invoke<string[]>('apply_relink', { edits })
+export const saveImageAsset = (name: string, base64: string) => invoke<SavedImage>('save_image_asset', { name, base64 })
+export const readVaultImage = (rel: string) => invoke<VaultImage>('read_vault_image', { rel })
+export const vaultIndexExtras = () => invoke<VaultIndexExtras>('vault_index_extras')
+export const resolveEntryPath = (rel: string | null = null) => invoke<string>('resolve_entry_path', { rel })
+
