@@ -10,8 +10,8 @@
 use super::client::NpClient;
 use super::handshake::{parse_initialize, NpInfo};
 use super::outcomes::{
-    embed_outcome, items_answer, model_listing, scan_outcome, search_answer, EmbedOutcome, EnableAnswer,
-    ItemsAnswer, Mode, ModelListing, RawEnableAnswer, ScanOutcome, SearchAnswer,
+    embed_outcome, items_answer, links_answer, model_listing, scan_outcome, search_answer, EmbedOutcome, EnableAnswer,
+    ItemsAnswer, LinksAnswer, Mode, ModelListing, RawEnableAnswer, ScanOutcome, SearchAnswer,
 };
 use super::{NpError, NpFault};
 use serde_json::{json, Value};
@@ -178,4 +178,15 @@ pub async fn items_list(client: &NpClient, workspace: &Path, filter: &ItemsFilte
     params["limit"] = json!(filter.limit);
     let value = client.request("items.list", params).await?;
     items_answer(&value)
+}
+
+/// The link graph np stored at its last scan (`links.list`, np 0.4.0+ / F48). `rel` scopes to edges involving that
+/// note; an empty string is never sent because np faults `-32602` on empty `rel`.
+pub async fn links_list(client: &NpClient, workspace: &Path, rel: Option<&str>) -> Result<LinksAnswer, NpFault> {
+    let mut params = workspace_params(workspace);
+    if let Some(rel) = rel.filter(|r| !r.is_empty()) {
+        params["rel"] = json!(rel);
+    }
+    let value = client.request("links.list", params).await?;
+    links_answer(&value)
 }

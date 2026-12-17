@@ -21,6 +21,8 @@
     vaultOpen,
     need = null,
     onneed = () => {},
+    imageSummary = null,
+    unresolvedCount = 0,
     onindex,
     onsettings,
     onclose,
@@ -37,6 +39,9 @@
     /** What the folder needs from the person before it is searched by meaning, with the button that does it. */
     need?: Need | null
     onneed?: (action: Need['action']) => void
+    /** Summary of how the last embedding pass handled linked images (embedded vs skipped cleanly). */
+    imageSummary?: string | null
+    unresolvedCount?: number
     onindex: () => void
     onsettings: () => void
     onclose: () => void
@@ -68,6 +73,10 @@
       <dd>{awaitingIndex === 1 ? '1 note' : `${awaitingIndex} notes`}</dd>
       <dt>Not searchable by meaning</dt>
       <dd>{awaitingEmbed === 1 ? '1 note' : `${awaitingEmbed} notes`}</dd>
+      {#if unresolvedCount > 0}
+        <dt>Unresolved links</dt>
+        <dd>{unresolvedCount === 1 ? '1 link' : `${unresolvedCount} links`}</dd>
+      {/if}
     {/if}
     {#if mode !== null}
       <dt>Search matches</dt>
@@ -94,6 +103,9 @@
         >
       {/each}
     </div>
+  {/if}
+  {#if imageSummary}
+    <p class="quiet formats" data-testid="image-embed-summary">{imageSummary}</p>
   {/if}
   {#if formatsNotice}
     <p class="quiet formats" data-testid="formats-notice">{formatsNotice}</p>

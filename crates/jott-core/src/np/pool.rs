@@ -223,6 +223,16 @@ impl NpPool {
         methods::items_list(&reader, workspace, filter).await
     }
 
+    /// The resolved and unresolved links np stored, on the reader so an embed in flight cannot block it.
+    pub async fn links_list(
+        &self,
+        workspace: &Path,
+        rel: Option<&str>,
+    ) -> Result<super::outcomes::LinksAnswer, NpFault> {
+        let reader = self.reader().await?;
+        methods::links_list(&reader, workspace, rel).await
+    }
+
     /// Every progress line from every child this pool has opened, tagged by connection. A
     /// receiver that misses lines gets the lag signal rather than a stalled status line.
     pub fn progress(&self) -> broadcast::Receiver<PoolNote> {

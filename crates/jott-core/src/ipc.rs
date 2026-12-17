@@ -19,6 +19,12 @@ use crate::np::pool::NpPool;
 use crate::np::resolve::{install_hint, NpMissing, NpSource, Os};
 use crate::vault::buffers::{self, MirroredBuffer};
 use crate::vault::files::{self, FileError};
+pub use crate::vault::images::{
+    ImageCatalogEntryDto, SavedImageDto, TagEntryDto, VaultImageDto, VaultIndexExtrasDto,
+};
+pub use crate::vault::links::{
+    BacklinkDto, LinkRewriteDto, NoteLinksViewDto, OutgoingLinkDto, RelinkPlanDto, UnresolvedLinkDto,
+};
 use crate::vault::stamps::{StampState, Stamps};
 use crate::vault::store::Consent;
 use crate::vault::walk::{self, EntryKind, TreeEntry};
@@ -387,6 +393,9 @@ pub struct HitDto {
     pub rerank_score: Option<f64>,
     pub rerank_rank_before: Option<u32>,
     pub rerank_rank_after: Option<u32>,
+    pub source_note: Option<String>,
+    pub linked_notes: Vec<String>,
+    pub linked_from: u32,
 }
 
 /// The receipt a consent button got back, in the shape the window can render (0.5.x, note-processor#7).
@@ -2471,6 +2480,102 @@ impl VaultSession {
         self.record_sync(&result);
         Ok(status)
     }
+
+    /// Incoming backlinks, outgoing links, and vault-wide unresolved links. Asks `np`'s `links.list` on the reader
+    /// connection when available, falling back to a live local walk when `np` has not scanned yet or is absent.
+    pub async fn list_links(&self, rel: Option<&str>) -> Result<NoteLinksViewDto, IpcError> {
+        if let Some(r) = rel {
+            files::PathGuard::new(&self.vault).resolve(r).map_err(IpcError::from)?;
+        }
+        let supports_links = self.pool.info().methods.iter().any(|m| m == "links.list");
+        let (np_scoped, np_all) = if supports_links {
+            let started = std::time::Instant::now();
+            let scoped = match self.pool.links_list(&self.vault, rel).await {
+                Ok(ans) => {
+                    self.record("links.list", started.elapsed(), "applied");
+                    Some(ans)
+                }
+                Err(fault) => {
+                    self.record_fault("links.list", started.elapsed(), fault.code, &fault.message);
+                    None
+                }
+            };
+            let all = if rel.is_some() && scoped.as_ref().is_some_and(|a| a.indexed) {
+                self.pool.links_list(&self.vault, None).await.ok()
+            } else {
+                None
+            };
+            (scoped, all)
+        } else {
+            (None, None)
+        };
+        let vault = self.vault.clone();
+        let rel_owned = rel.map(str::to_string);
+        tokio::task::spawn_blocking(move || {
+            crate::vault::links::build_links_view(&vault, rel_owned.as_deref(), np_scoped, np_all)
+        })
+        .await
+        .map_err(|e| IpcError::io(rel.unwrap_or(""), e))
+    }
+
+    /// Preview every incoming and outgoing link rewrite needed if `from` is renamed or moved to `to`.
+    pub fn preview_relink(&self, from: &str, to: &str) -> Result<RelinkPlanDto, IpcError> {
+        let guard = files::PathGuard::new(&self.vault);
+        guard.resolve(from).map_err(IpcError::from)?;
+        guard.resolve(to).map_err(IpcError::from)?;
+        Ok(crate::vault::links::plan_relink(&self.vault, from, to))
+    }
+
+    /// Apply approved link rewrites, notify the ingest queue and git history for every modified note.
+    pub fn apply_relink(&self, edits: &[LinkRewriteDto]) -> Result<Vec<String>, IpcError> {
+        let touched = crate::vault::links::apply_relink(&self.vault, edits).map_err(IpcError::from)?;
+        for rel in &touched {
+            let _ = buffers::clear_mirror_in(&self.data, &self.vault, rel);
+            self.local(LocalRecord::new("relinked").with_rel(rel));
+            self.queue.note_saved(rel);
+        }
+        if !touched.is_empty() {
+            self.history.touch();
+        }
+        Ok(touched)
+    }
+
+    /// Save a dropped or pasted raster image (`base64`) into `assets/` at the vault root.
+    pub fn save_image_asset(&self, name: &str, base64: &str) -> Result<SavedImageDto, IpcError> {
+        let bytes = crate::vault::images::decode_base64(base64)
+            .map_err(|why| IpcError::io(name, why))?;
+        let saved = crate::vault::images::save_image_asset(&self.vault, name, &bytes).map_err(IpcError::from)?;
+        if !saved.deduplicated {
+            self.local(LocalRecord::new("image-added").with_rel(&saved.rel).with_bytes(bytes.len() as u64));
+            self.queue.paths_changed();
+            self.history.touch();
+        }
+        Ok(saved)
+    }
+
+    /// Read a raster image inside the vault behind `PathGuard` for inline preview rendering.
+    pub fn read_vault_image(&self, rel: &str) -> Result<VaultImageDto, IpcError> {
+        crate::vault::images::read_vault_image(&self.vault, rel).map_err(IpcError::from)
+    }
+
+    /// Local catalog of vault images (with `![alt]` captions and linking notes) and `#tags`.
+    pub fn vault_index_extras(&self) -> Result<VaultIndexExtrasDto, IpcError> {
+        Ok(crate::vault::images::collect_vault_extras(&self.vault))
+    }
+
+    /// Resolve a vault-relative path (`rel`, or empty for the vault root) to its safe OS path for "Reveal in folder".
+    pub fn resolve_entry_path(&self, rel: Option<&str>) -> Result<String, IpcError> {
+        match rel.filter(|r| !r.trim().is_empty()) {
+            Some(r) => {
+                let resolved = files::PathGuard::new(&self.vault).resolve(r).map_err(IpcError::from)?;
+                if std::fs::symlink_metadata(&resolved).is_err() {
+                    return Err(FileError::NotFound { rel: r.to_string() }.into());
+                }
+                Ok(resolved.display().to_string())
+            }
+            None => Ok(self.vault.display().to_string()),
+        }
+    }
 }
 
 /// `https://github.com/ana/notes.git` → `github.com`; `git@gitlab.com:ana/notes.git` → `gitlab.com`.
@@ -2528,6 +2633,9 @@ impl From<crate::np::outcomes::Hit> for HitDto {
             rerank_score: hit.rerank_score,
             rerank_rank_before: hit.rerank_rank_before,
             rerank_rank_after: hit.rerank_rank_after,
+            source_note: hit.source_note,
+            linked_notes: hit.linked_notes,
+            linked_from: hit.linked_from,
         }
     }
 }

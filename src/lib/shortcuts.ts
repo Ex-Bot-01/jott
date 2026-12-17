@@ -17,18 +17,27 @@ export type Shortcut =
   | 'rename'
   | 'delete'
   | 'save'
+  | 'find'
   | 'search'
+  | 'today'
+  | 'nav-back'
+  | 'nav-forward'
   | 'diagnostics'
   | 'settings'
   | 'close-drawer'
   | 'toggle-reading'
 
-type KeyLike = { ctrlKey: boolean; metaKey: boolean; shiftKey: boolean; key: string }
+type KeyLike = { ctrlKey: boolean; metaKey: boolean; shiftKey: boolean; altKey?: boolean; key: string }
 
 /** `meta` counts as `ctrl`: Windows is the target, and a Mac tester should get the same app. */
 export function shortcutFor(event: KeyLike): Shortcut | null {
   const mod = event.ctrlKey || event.metaKey
   const key = event.key.toLowerCase()
+  if (!mod && event.altKey && !event.shiftKey) {
+    if (key === 'arrowleft') return 'nav-back'
+    if (key === 'arrowright') return 'nav-forward'
+    return null
+  }
   if (!mod) return event.key === 'Escape' ? 'close-drawer' : null
   // Shift is spelled out per binding rather than ignored, so Ctrl+Shift+N cannot also be read as Ctrl+N.
   if (event.shiftKey) {
@@ -40,6 +49,12 @@ export function shortcutFor(event: KeyLike): Shortcut | null {
       // Ctrl+Shift+P: the palette, already listing commands.
       case 'p':
         return 'commands'
+      // Ctrl+Shift+F: global vault search from anywhere, even when Ctrl+F is finding inside the open note.
+      case 'f':
+        return 'search'
+      // Ctrl+Shift+T: Today's tasks and daily note loop.
+      case 't':
+        return 'today'
       // Ctrl+Shift+E: the reading view and back. Ctrl+E alone stays the editor's inline-code key.
       case 'e':
         return 'toggle-reading'
@@ -62,8 +77,9 @@ export function shortcutFor(event: KeyLike): Shortcut | null {
       return 'close-note'
     case 'r':
       return 'rename'
+    // Ctrl+F: find inside the open note (or open vault search when no note is open).
     case 'f':
-      return 'search'
+      return 'find'
     // Ctrl+, is the conventions' key for preferences. Comma without a modifier is a keystroke in a sentence, and
     // Ctrl+Shift+, is nobody's binding — both must fall through rather than throw a panel over the note.
     case ',':
@@ -77,37 +93,28 @@ export function shortcutFor(event: KeyLike): Shortcut | null {
 
 /** What one press of Escape should dismiss, given what is on screen.
  *
- *  Several things can be "the thing I want out of my way", and the wrong order makes the key feel broken: closing
- *  a note while a menu still covers the vault reads as throwing work away to hide an overlay. So the topmost wins,
- *  one step per press.
- *
- *  `typing` stands down only the last step. Escape inside a text target should still dismiss something that covers
- *  the screen — but it must not close the note someone is writing, which is why the tester's new close button and
- *  this key share one rule rather than two. */
+ *  Topmost overlay wins, one step per press. Bare Escape never closes the open note itself (Ctrl+W does): pressing
+ *  Escape after clicking a toolbar button or reading a note should never make the document vanish. */
 export function escapeAction(facts: {
   /** The palette: the topmost thing whenever it is open. */
   paletteOpen?: boolean
   menuOpen: boolean
   settingsOpen: boolean
   aboutOpen: boolean
-  /** A dialog or the trash confirmation: something was asked, and Escape is how people say "neither". */
+  /** A dialog, relink prompt, or trash confirmation. */
   dialogOpen: boolean
+  findOpen?: boolean
   drawerOpen: boolean
   noteOpen: boolean
   typing: boolean
-}): 'palette' | 'menu' | 'settings' | 'about' | 'dialog' | 'drawer' | 'note' | 'nothing' {
-  // Every overlay in the window is a fact here, not a handler of its own. Two components each listening on `window`
-  // for Escape means one press dismisses several things — and because this function did not know About or the dialogs
-  // existed, it went on to answer "close the note" behind them. One press, one thing, topmost first, decided once.
+}): 'palette' | 'menu' | 'settings' | 'about' | 'dialog' | 'find' | 'drawer' | 'nothing' {
   if (facts.paletteOpen) return 'palette'
   if (facts.menuOpen) return 'menu'
-  // The panel covers the editor and the drawer both, so it goes first; it is also the one thing a person opens
-  // deliberately and closes by reaching for Escape out of habit.
   if (facts.settingsOpen) return 'settings'
   if (facts.aboutOpen) return 'about'
   if (facts.dialogOpen) return 'dialog'
+  if (facts.findOpen) return 'find'
   if (facts.drawerOpen) return 'drawer'
-  if (facts.noteOpen && !facts.typing) return 'note'
   return 'nothing'
 }
 

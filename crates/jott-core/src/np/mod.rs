@@ -12,8 +12,8 @@ pub mod resolve;
 pub use handshake::{check_version, NpFeatures, NpInfo};
 pub use outcomes::{is_shape_fault, SHAPE_FAULT_CODE};
 pub use outcomes::{
-    EmbedOutcome, EmbedReport, Hit, ImageRefusal, ItemsAnswer, NpItem, ModelListing, PinnedModel, ModelRow, ModelState, Mode,
-    ScanOutcome, ScanReport, SearchAnswer, Unindexable,
+    EmbedOutcome, EmbedReport, Hit, ImageRefusal, ItemsAnswer, LinkEdge, LinksAnswer, NpItem, ModelListing, PinnedModel,
+    ModelRow, ModelState, Mode, ScanOutcome, ScanReport, SearchAnswer, Unindexable, UnresolvedLink,
 };
 pub use methods::ItemsFilter;
 pub use pool::{Connection, NpPool, PoolNote};

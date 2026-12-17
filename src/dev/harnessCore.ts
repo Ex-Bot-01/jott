@@ -884,6 +884,88 @@ export async function invoke<T>(cmd: string, args: Record<string, unknown> = {})
       case 'embed_server_allow':
         fakeServer.view = { ...fakeServer.view, allowedHere: true }
         return fakeServer.view
+      case 'list_links': {
+        const targetRel = args.rel ? String(args.rel) : null
+        const incoming: { src: string; line: number; kind: string; target: string; snippet: string }[] = []
+        const outgoing: { dst: string | null; line: number; kind: string; target: string }[] = []
+        const unresolved: { src: string; line: number; kind: string; target: string; snippet: string }[] = []
+        const notes = vault.files.filter((f) => f.kind === 'Note')
+        for (const f of notes) {
+          const lines = f.text.split('\n')
+          lines.forEach((lineText, idx) => {
+            for (const m of lineText.matchAll(/\[\[([^\]|#]+)(?:[|#][^\]]*)?\]\]/g)) {
+              const t = m[1].trim()
+              const found = notes.find((n) => n.rel === t || n.rel === `${t}.md` || n.rel.endsWith(`/${t}.md`))
+              if (found) {
+                if (found.rel === targetRel && f.rel !== targetRel) {
+                  incoming.push({ src: f.rel, line: idx + 1, kind: 'wiki', target: t, snippet: lineText.trim() })
+                }
+                if (f.rel === targetRel) {
+                  outgoing.push({ dst: found.rel, line: idx + 1, kind: 'wiki', target: t })
+                }
+              } else {
+                if (f.rel === targetRel) outgoing.push({ dst: null, line: idx + 1, kind: 'wiki', target: t })
+                unresolved.push({ src: f.rel, line: idx + 1, kind: 'wiki', target: t, snippet: lineText.trim() })
+              }
+            }
+          })
+        }
+        return { indexed: true, incoming, outgoing, unresolved }
+      }
+      case 'preview_relink':
+        return { from: String(args.from ?? ''), to: String(args.to ?? ''), edits: [] }
+      case 'apply_relink':
+        return []
+      case 'save_image_asset': {
+        const rawName = String(args.name ?? 'image.png').replace(/[^a-zA-Z0-9._-]/g, '-')
+        const stem = rawName.replace(/\.[^.]+$/, '') || 'image'
+        const savedRel = `assets/${stem}.png`
+        if (!vault.find('assets')) putFolder('assets')
+        if (!vault.find(savedRel)) {
+          vault.files.push({
+            rel: savedRel,
+            kind: 'Image',
+            size: String(args.base64 ?? '').length,
+            mtimeMs: Date.now(),
+            state: null,
+            text: String(args.base64 ?? ''),
+            diskText: '',
+            diskMtime: Date.now(),
+          })
+        }
+        return { rel: savedRel, alt: stem.replace(/[-_]/g, ' '), deduplicated: false }
+      }
+      case 'read_vault_image': {
+        const img = vault.find(rel)
+        // Minimal 1x1 transparent PNG fallback for fixture images in the browser harness.
+        const fallbackPng = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='
+        const b64 = img && img.text ? img.text : fallbackPng
+        return { rel, mime: 'image/png', base64: b64, size: b64.length }
+      }
+      case 'vault_index_extras': {
+        const images = vault.files
+          .filter((f) => f.kind === 'Image')
+          .map((f) => ({
+            rel: f.rel,
+            name: f.rel.split('/').pop() ?? f.rel,
+            size: f.size,
+            mtimeMs: f.mtimeMs,
+            altTexts: [],
+            linkedNotes: [],
+          }))
+        const tagMap = new Map<string, Set<string>>()
+        for (const f of vault.files.filter((n) => n.kind === 'Note')) {
+          for (const m of f.text.matchAll(/(?:^|\s)#([a-zA-Z][a-zA-Z0-9_-]*)/g)) {
+            const tag = m[1].toLowerCase()
+            if (!tagMap.has(tag)) tagMap.set(tag, new Set())
+            tagMap.get(tag)!.add(f.rel)
+          }
+        }
+        const tags = [...tagMap.entries()].map(([tag, set]) => ({ tag, count: set.size, notes: [...set] }))
+        return { images, tags }
+      }
+      case 'resolve_entry_path':
+        return rel ? `${vault.path}/${rel}` : vault.path
       default:
         throw { kind: 'npRefused', message: `the harness has no command named ${cmd}` }
     }

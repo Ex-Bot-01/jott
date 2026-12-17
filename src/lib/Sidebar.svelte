@@ -4,7 +4,7 @@
 
   import Tree from './Tree.svelte'
   import Icon from './Icon.svelte'
-  import type { Row } from './tree'
+  import type { Row, TreeSort } from './tree'
   import type { Status } from './statusLine'
   import type { ItemTone } from './statusItem'
 
@@ -33,6 +33,11 @@
     onabout,
     onstatus,
     onhide,
+    todayActive = false,
+    ontoday = null,
+    sortOrder = 'name',
+    onsortchange = null,
+    onmoveinto,
     vaultMenu = $bindable(false),
   }: {
     vaultName: string | null
@@ -59,6 +64,11 @@
     onabout: () => void
     onstatus: () => void
     onhide: () => void
+    todayActive?: boolean
+    ontoday?: (() => void) | null
+    sortOrder?: TreeSort
+    onsortchange?: ((next: TreeSort) => void) | null
+    onmoveinto?: (fromRel: string, destFolder: string) => void
     /** Held by the window too, so Escape closes this menu before anything behind it. */
     vaultMenu?: boolean
   } = $props()
@@ -98,6 +108,18 @@
     <button type="button" class="icon" data-testid="toolbar-new-folder" title="New folder in {destinationLabel} (Ctrl+Shift+N)" onclick={onnewfolder}>
       <Icon name="folder-plus" />
     </button>
+    {#if vaultName && onsortchange}
+      <button
+        type="button"
+        class="icon"
+        data-testid="sidebar-sort"
+        title={sortOrder === 'name' ? 'Sorted by name — click to sort by last modified' : 'Sorted by last modified — click to sort by name'}
+        aria-label="Toggle sort order"
+        onclick={() => onsortchange(sortOrder === 'name' ? 'modified' : 'name')}
+      >
+        <Icon name="sort" size={14} />
+      </button>
+    {/if}
     <button type="button" class="icon" data-testid="hide-sidebar" title="Hide the sidebar (Ctrl+\)" aria-label="Hide the sidebar" onclick={onhide}>
       <Icon name="sidebar" />
     </button>
@@ -128,8 +150,22 @@
       <kbd>Ctrl P</kbd>
     </button>
 
+    {#if ontoday}
+      <button
+        type="button"
+        class="today-row flat"
+        class:active={todayActive}
+        data-testid="sidebar-today"
+        title="Today’s tasks and daily note (Ctrl+Shift+T)"
+        onclick={ontoday}
+      >
+        <Icon name="calendar" size={14} />
+        <span>Today</span>
+      </button>
+    {/if}
+
     <div class="tree-host" bind:this={treeHost} tabindex="-1">
-      <Tree {rows} {open} {selected} {ontoggle} {onselect} {selectedFolder} {onselectfolder} {onmenu} />
+      <Tree {rows} {open} {selected} {ontoggle} {onselect} {selectedFolder} {onselectfolder} {onmenu} {onmoveinto} />
     </div>
   {:else}
     <div class="tree-host empty">
@@ -257,6 +293,29 @@
   }
   .find:hover {
     background: var(--selected);
+  }
+  .today-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin: 0 6px 4px;
+    padding: 5px 10px;
+    border: 0;
+    border-radius: 6px;
+    background: none;
+    color: var(--muted);
+    font-size: 13.5px;
+    text-align: start;
+    cursor: pointer;
+  }
+  .today-row:hover {
+    background: var(--hover);
+    color: var(--ink);
+  }
+  .today-row.active {
+    background: var(--selected);
+    color: var(--ink);
+    font-weight: 500;
   }
   .find kbd {
     margin-inline-start: auto;

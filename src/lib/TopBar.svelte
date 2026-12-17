@@ -6,6 +6,7 @@
   import { displayName, folderOf } from './palette'
   import type { MarkerTone } from './tree'
   import { MODE_LABEL, MODE_TITLE, VIEW_MODES, type ViewMode } from './editorMode'
+  import type { OutlineHeading } from './navHistory'
 
   let {
     rel,
@@ -29,8 +30,19 @@
     onokfbundle = null,
     mode = null,
     onmode = () => {},
+    canBack = false,
+    canForward = false,
+    onback = () => {},
+    onforward = () => {},
+    headings = [],
+    onjumpheading = () => {},
+    pinnedActive = false,
+    onpin = null,
+    onfind = null,
+    onreveal = null,
     menuOpen = $bindable(false),
     okfOpen = $bindable(false),
+    outlineOpen = $bindable(false),
   }: {
     rel: string | null
     readonly: boolean
@@ -59,15 +71,27 @@
     /** How the open note is shown; `null` hides the switcher. */
     mode?: ViewMode | null
     onmode?: (mode: ViewMode) => void
+    canBack?: boolean
+    canForward?: boolean
+    onback?: () => void
+    onforward?: () => void
+    headings?: OutlineHeading[]
+    onjumpheading?: (line: number) => void
+    pinnedActive?: boolean
+    onpin?: (() => void) | null
+    onfind?: (() => void) | null
+    onreveal?: (() => void) | null
     /** Held by the window too, so Escape closes this menu before anything behind it. */
     menuOpen?: boolean
     /** The OKF button's menu; held by the window for the same reason. */
     okfOpen?: boolean
+    outlineOpen?: boolean
   } = $props()
 
   function choose(run: () => void) {
     menuOpen = false
     okfOpen = false
+    outlineOpen = false
     run()
   }
 
@@ -79,6 +103,16 @@
     <button type="button" class="icon" data-testid="show-sidebar" title="Show the sidebar (Ctrl+\)" aria-label="Show the sidebar" onclick={onshowsidebar}>
       <Icon name="sidebar" />
     </button>
+  {/if}
+  {#if canBack || canForward}
+    <div class="nav-arrows">
+      <button type="button" class="icon" data-testid="nav-back" disabled={!canBack} title="Back (Alt+Left)" aria-label="Back" onclick={onback}>
+        <Icon name="arrow-left" size={14} />
+      </button>
+      <button type="button" class="icon" data-testid="nav-forward" disabled={!canForward} title="Forward (Alt+Right)" aria-label="Forward" onclick={onforward}>
+        <Icon name="arrow-right" size={14} />
+      </button>
+    </div>
   {/if}
   {#if rel !== null}
     <span class="note-name" data-testid="note-name" title={rel}>
@@ -108,6 +142,56 @@
         {/each}
       </div>
     {/if}
+    {#if headings.length > 0}
+      <button
+        type="button"
+        class="icon"
+        class:on={outlineOpen}
+        data-testid="toggle-outline"
+        title="Outline ({headings.length} headings)"
+        aria-label="Outline"
+        aria-haspopup="menu"
+        aria-expanded={outlineOpen}
+        onclick={(event) => {
+          event.stopPropagation()
+          menuOpen = false
+          okfOpen = false
+          outlineOpen = !outlineOpen
+        }}
+      >
+        <Icon name="list" size={15} />
+      </button>
+      {#if outlineOpen}
+        <div class="catch" role="presentation" onclick={() => (outlineOpen = false)}></div>
+        <div class="menu card outline-menu" role="menu" data-testid="outline-menu">
+          {#each headings as h (`${h.line}:${h.text}`)}
+            <button
+              type="button"
+              role="menuitem"
+              class="flat outline-item"
+              style:padding-inline-start={`${8 + (h.level - 1) * 12}px`}
+              onclick={() => choose(() => onjumpheading(h.line))}
+            >
+              <span>{h.text}</span>
+              <small>:{h.line}</small>
+            </button>
+          {/each}
+        </div>
+      {/if}
+    {/if}
+    {#if onpin}
+      <button
+        type="button"
+        class="icon"
+        class:on={pinnedActive}
+        data-testid="pin-note"
+        title={pinnedActive ? 'Unpin reference note' : 'Pin this note beside the editor'}
+        aria-label="Pin beside editor"
+        onclick={onpin}
+      >
+        <Icon name="pin" size={15} />
+      </button>
+    {/if}
     {@render okfButton()}
     {@render chatButton()}
     <button
@@ -120,7 +204,8 @@
       aria-expanded={menuOpen}
       onclick={(event) => {
         event.stopPropagation()
-      okfOpen = false
+        okfOpen = false
+        outlineOpen = false
         menuOpen = !menuOpen
       }}
     >
@@ -129,6 +214,15 @@
     {#if menuOpen}
       <div class="catch" role="presentation" onclick={() => (menuOpen = false)}></div>
       <div class="menu card" role="menu">
+        {#if onfind}
+          <button type="button" role="menuitem" class="flat" data-testid="editor-find" onclick={() => choose(onfind)}>Find in note… <kbd>Ctrl F</kbd></button>
+        {/if}
+        {#if onreveal}
+          <button type="button" role="menuitem" class="flat" data-testid="editor-reveal" onclick={() => choose(onreveal)}>Show in folder</button>
+        {/if}
+        {#if onfind || onreveal}
+          <div class="rule"></div>
+        {/if}
         {#if versionsOn && !readonly}
           <button type="button" role="menuitem" class="flat" data-testid="editor-versions" onclick={() => choose(onversions)}>Earlier versions…</button>
         {/if}
@@ -138,7 +232,7 @@
           <button type="button" role="menuitem" class="flat" data-testid="editor-trash" onclick={() => choose(ontrash)}>Move to trash <kbd>Del</kbd></button>
           <div class="rule"></div>
         {/if}
-        <button type="button" role="menuitem" class="flat" data-testid="editor-close" title="Close this note (Escape)" onclick={() => choose(onclose)}>Close <kbd>Ctrl W</kbd></button>
+        <button type="button" role="menuitem" class="flat" data-testid="editor-close" title="Close this note (Ctrl+W)" onclick={() => choose(onclose)}>Close <kbd>Ctrl W</kbd></button>
       </div>
     {/if}
   {:else}
@@ -291,16 +385,49 @@
     gap: 1px;
     border-radius: 7px;
     background: var(--hover);
+    flex-shrink: 0;
   }
   .modes button {
-    height: 1.5rem;
-    padding: 0 0.55rem;
+    height: 1.45rem;
+    padding: 0 0.42rem;
     border: 0;
     border-radius: 5px;
     background: none;
     color: var(--muted);
-    font-size: 12px;
+    font-size: 11.5px;
     white-space: nowrap;
+  }
+  .nav-arrows {
+    display: inline-flex;
+    align-items: center;
+    gap: 1px;
+    flex: none;
+  }
+  .nav-arrows button:disabled {
+    opacity: 0.35;
+  }
+  .outline-menu {
+    width: 260px;
+    max-height: 320px;
+    overflow-y: auto;
+  }
+  .outline-item span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .outline-item small {
+    color: var(--faint);
+    font-size: 11px;
+  }
+  @media (max-width: 860px) {
+    .stamp {
+      display: none;
+    }
+    .modes button {
+      padding: 0 0.32rem;
+      font-size: 11px;
+    }
   }
   .modes button:hover {
     color: var(--ink);

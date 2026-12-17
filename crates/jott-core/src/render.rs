@@ -87,6 +87,18 @@ pub fn render(text: &str) -> Rendered {
             Event::TaskListMarker(done) => events.push(Event::InlineHtml(
                 format!("<span class=\"task-box\" role=\"checkbox\" aria-checked=\"{done}\" data-line=\"{line}\"></span>").into(),
             )),
+            Event::Text(ref text_val) => {
+                if let Some((head, anchor)) = split_trailing_task_anchor(text_val) {
+                    if !head.is_empty() {
+                        events.push(Event::Text(head.to_string().into()));
+                    }
+                    events.push(Event::InlineHtml(
+                        format!("<span class=\"task-anchor\">{}</span>", attr(anchor)).into(),
+                    ));
+                } else {
+                    events.push(event);
+                }
+            }
             Event::Rule if depth == 0 => {
                 events.push(Event::Html(format!("<div class=\"blk\" data-line=\"{line}\"><hr></div>\n").into()));
             }
@@ -110,7 +122,7 @@ fn sanitizer() -> ammonia::Builder<'static> {
         .add_tag_attributes("a", ["data-wikilink"])
         .id_prefix(Some("fn-"))
         .add_allowed_classes("div", ["blk", "footnote-definition"])
-        .add_allowed_classes("span", ["task-box"])
+        .add_allowed_classes("span", ["task-box", "task-anchor"])
         .add_allowed_classes("a", ["wikilink", "image"])
         .add_allowed_classes("sup", ["footnote-reference", "footnote-definition-label"])
         .link_rel(Some("noopener noreferrer"));
@@ -153,6 +165,17 @@ pub fn frontmatter_end(text: &str) -> usize {
         }
     }
     0
+}
+
+fn split_trailing_task_anchor(s: &str) -> Option<(&str, &str)> {
+    let trimmed = s.trim_end_matches([' ', '\t']);
+    let idx = trimmed.rfind(" ^t-")?;
+    let suffix = &trimmed[idx + 4..];
+    if (4..=12).contains(&suffix.len()) && suffix.chars().all(|c| c.is_ascii_hexdigit()) {
+        Some((&trimmed[..idx], &trimmed[idx + 1..]))
+    } else {
+        None
+    }
 }
 
 /// Byte offset to 1-based line number.

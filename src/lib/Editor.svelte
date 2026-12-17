@@ -25,13 +25,35 @@
   import Toolbar from './Toolbar.svelte'
   import Preview from './Preview.svelte'
   import OkfPanel from './OkfPanel.svelte'
+  import FindBar from './FindBar.svelte'
+  import BacklinksPanel from './BacklinksPanel.svelte'
   import { currentScheme, watchScheme, type Scheme } from './darkMode'
   import { matchRanges } from './highlight'
   import { saveState, wantsSave, type SavePhase } from './saveState'
   import { hashText } from './hashText'
-  import { chatStatus, okfConvertWikilinks, okfFields, okfMakeConcept, okfSetFields, okfStampGenerated, okfSuggestFields, okfVerify, renderMarkdown } from './ipc'
+  import {
+    chatStatus,
+    okfConvertWikilinks,
+    okfFields,
+    okfMakeConcept,
+    okfSetFields,
+    okfStampGenerated,
+    okfSuggestFields,
+    okfVerify,
+    renderMarkdown,
+    saveImageAsset,
+  } from './ipc'
   import { countWikilinks, suggestSentence } from './okf'
-  import type { FieldEdit, NodeEntry, NoteContent, OkfFields, WriteResult } from './ipc'
+  import {
+    extractImageFiles,
+    fileToBase64,
+    formatImageMarkdown,
+    isRasterImageName,
+    JOTT_TREE_DRAG_MIME,
+    relativeVaultLink,
+  } from './vaultImages'
+  import { extractHeadings, findInText, type OutlineHeading } from './navHistory'
+  import type { FieldEdit, NodeEntry, NoteContent, NoteLinksView, OkfFields, WriteResult } from './ipc'
 
   /** Half a second of typing is the most a crash may take (§18.13), so the mirror does not wait for the save tick. */
   const MIRROR_AFTER_MS = 500
@@ -90,6 +112,11 @@
     onreviewer,
     onopenlink,
     onerror,
+    findOpen = $bindable(false),
+    links = null,
+    onopenbacklink,
+    onimageadded,
+    onheadings,
   }: {
     rel: string | null
     /** What the file said when this buffer was filled — and what a reload replaces the buffer with. */
@@ -154,6 +181,15 @@
     onopenlink?: (goal: Exclude<LinkGoal, { kind: 'none' } | { kind: 'anchor' }>) => void
     /** Something the person asked for could not be done; one sentence to show them. */
     onerror?: (message: string) => void
+    /** In-note Ctrl+F search bar visibility. */
+    findOpen?: boolean
+    /** Backlinks and outgoing link status for this note. */
+    links?: NoteLinksView | null
+    onopenbacklink?: (rel: string, highlight?: string) => void
+    /** Called when an external image was saved into `assets/` so the sidebar tree refreshes. */
+    onimageadded?: (rel: string) => void
+    /** Live headings outline of the open note. */
+    onheadings?: (headings: OutlineHeading[]) => void
   } = $props()
 
   let caretDone = 0
@@ -201,6 +237,7 @@
    * else, so it cannot disturb the buffer, the caret or the undo history (§4's rule about Ctrl+S applies
    * equally to a keystroke in the search box). */
   const highlighter = new Compartment()
+  const findHighlighter = new Compartment()
   const themer = new Compartment()
   /** Editable or display, per file. A compartment because switching notes must not rebuild the buffer: opening a
    *  read-only catalogue and then a note again should leave undo history where it belongs. */
@@ -213,13 +250,7 @@
     if (which === 'source' || which === 'split') {
       return [syntaxHighlighting(sourceStyle), numbers ? lineNumbers() : [], EditorView.editorAttributes.of({ class: 'jott-source' })]
     }
-    // Markdown that reads like its own rendering: headings sized, emphasis real, markers faded (§9's "readable
-    // first"). NOT a fallback, and that word was the bug for nineteen releases: `fallback` is not about painting
-    // before the parser catches up, it is precedence between highlight styles, and a fallback behind another
-    // fallback loses every tag they both claim. Ours covers heading, strong, emphasis, code, link and meta — so
-    // CodeMirror's default answered all of them, no `md-` class ever reached the page, and our own rules for those
-    // classes sat in the stylesheet styling nothing while every test over them stayed green.
-    if (which === 'live') return [syntaxHighlighting(markdownStyle), livePreview()]
+    if (which === 'live') return [syntaxHighlighting(markdownStyle), livePreview(() => untrack(() => rel))]
     return syntaxHighlighting(markdownStyle)
   }
 
@@ -448,8 +479,10 @@
         await tick()
         syncPreviewFromEditor()
       }
+      onheadings?.(extractHeadings(text))
     } catch {
       // A core without these commands: the note still edits and saves; there is just no preview or panel to show.
+      onheadings?.(extractHeadings(text))
     }
   }
 
@@ -569,8 +602,205 @@
     const viewNow = view
     if (!viewNow || n < 1 || n > viewNow.state.doc.lines) return
     const at = viewNow.state.doc.line(n).from
-    viewNow.dispatch({ selection: { anchor: at }, effects: EditorView.scrollIntoView(at, { y: 'center' }) })
+    if (showsEditor(mode)) {
+      viewNow.dispatch({ selection: { anchor: at }, effects: EditorView.scrollIntoView(at, { y: 'center' }) })
+      viewNow.focus()
+    }
+    if (showsPreview(mode) && previewScroller) {
+      previewScroller.scrollTop = topForLine(anchors(), n)
+    }
+  }
+
+  export function jumpToLine(n: number) {
+    jumpTo(n)
+  }
+
+  // ---- In-note Find (Ctrl+F) ----
+
+  let findBarRef = $state<FindBar | null>(null)
+  let findQuery = $state('')
+  let findIndex = $state(0)
+  let findMatches = $state<{ from: number; to: number; line: number }[]>([])
+
+  export function openFind() {
+    if (view && showsEditor(mode)) {
+      const sel = view.state.selection.main
+      if (!sel.empty) {
+        const selectedText = view.state.doc.sliceString(sel.from, sel.to)
+        if (!selectedText.includes('\n') && selectedText.length <= 80) {
+          findQuery = selectedText
+        }
+      }
+    }
+    findOpen = true
+    void findBarRef?.focusAndSelect()
+  }
+
+  function closeFind() {
+    findOpen = false
+    if (view && showsEditor(mode)) view.focus()
+  }
+
+  function findExtension(matches: { from: number; to: number }[], activeIdx: number): Extension {
+    if (!findOpen || matches.length === 0) return []
+    const passive = Decoration.mark({ class: 'cm-jott-find' })
+    const active = Decoration.mark({ class: 'cm-jott-find-active' })
+    return StateField.define<DecorationSet>({
+      create: () =>
+        RangeSet.of(
+          matches.map((m, i) => (i === activeIdx ? active : passive).range(m.from, m.to)),
+          true,
+        ),
+      update: (val) => val,
+      provide: (f) => EditorView.decorations.from(f),
+    })
+  }
+
+  function refreshFindMatches(scrollToMatch: boolean) {
+    const viewNow = view
+    if (!viewNow || !findOpen || !findQuery) {
+      findMatches = []
+      findIndex = 0
+      viewNow?.dispatch({ effects: findHighlighter.reconfigure([]) })
+      return
+    }
+    const matches = findInText(viewNow.state.doc.toString(), findQuery)
+    findMatches = matches
+    if (matches.length === 0) {
+      findIndex = 0
+      viewNow.dispatch({ effects: findHighlighter.reconfigure([]) })
+      return
+    }
+    const clamped = ((findIndex % matches.length) + matches.length) % matches.length
+    findIndex = clamped
+    viewNow.dispatch({
+      effects: [
+        findHighlighter.reconfigure(findExtension(matches, clamped)),
+        ...(scrollToMatch && showsEditor(mode) ? [EditorView.scrollIntoView(matches[clamped].from, { y: 'center' })] : []),
+      ],
+    })
+    if (scrollToMatch && showsPreview(mode) && previewScroller) {
+      previewScroller.scrollTop = topForLine(anchors(), matches[clamped].line)
+    }
+  }
+
+  function stepFind(delta: 1 | -1) {
+    if (findMatches.length === 0) return
+    findIndex = ((findIndex + delta) % findMatches.length + findMatches.length) % findMatches.length
+    refreshFindMatches(true)
+  }
+
+  $effect(() => {
+    void findOpen
+    void findQuery
+    untrack(() => refreshFindMatches(true))
+  })
+
+  // ---- Drag-and-drop & clipboard image import into `assets/` ----
+
+  let draggingFiles = $state(false)
+
+  function insertSnippetAt(pos: number | null, snippet: string) {
+    const viewNow = view
+    if (!viewNow || readonly) return
+    const doc = viewNow.state.doc
+    const at = pos !== null ? Math.max(0, Math.min(doc.length, pos)) : viewNow.state.selection.main.head
+    const beforeChar = at > 0 ? doc.sliceString(at - 1, at) : ''
+    const afterChar = at < doc.length ? doc.sliceString(at, at + 1) : ''
+    const prefix = beforeChar && !/\s/.test(beforeChar) ? '\n' : ''
+    const suffix = afterChar && !/\s/.test(afterChar) ? '\n' : ''
+    const insert = `${prefix}${snippet}${suffix}`
+    viewNow.dispatch({
+      changes: { from: at, to: at, insert },
+      selection: { anchor: at + insert.length },
+      scrollIntoView: true,
+      userEvent: 'input.paste',
+    })
     viewNow.focus()
+  }
+
+  export function insertVaultImage(imageRel: string) {
+    if (!view || readonly) return
+    const stem = imageRel.slice(imageRel.lastIndexOf('/') + 1).replace(/\.[^.]+$/, '').replace(/[-_]/g, ' ')
+    const relLink = relativeVaultLink(rel, imageRel)
+    insertSnippetAt(null, formatImageMarkdown(stem || 'image', relLink))
+  }
+
+  async function importImageFiles(files: File[], dropPos: number | null) {
+    if (readonly || !rel || files.length === 0) return
+    const snippets: string[] = []
+    for (const file of files) {
+      try {
+        const b64 = await fileToBase64(file)
+        const saved = await saveImageAsset(file.name || 'image.png', b64)
+        onimageadded?.(saved.rel)
+        const relLink = relativeVaultLink(rel, saved.rel)
+        snippets.push(formatImageMarkdown(saved.alt, relLink))
+      } catch (error) {
+        onerror?.(failure(error))
+      }
+    }
+    if (snippets.length > 0) {
+      insertSnippetAt(dropPos, snippets.join('\n\n'))
+    }
+  }
+
+  function handleTreeItemDrop(draggedRel: string, dropPos: number | null): boolean {
+    if (readonly || !rel || !draggedRel) return false
+    const relLink = relativeVaultLink(rel, draggedRel)
+    if (isRasterImageName(draggedRel)) {
+      const stem = draggedRel.slice(draggedRel.lastIndexOf('/') + 1).replace(/\.[^.]+$/, '').replace(/[-_]/g, ' ')
+      insertSnippetAt(dropPos, formatImageMarkdown(stem || 'image', relLink))
+      return true
+    }
+    const label = displayName(draggedRel)
+    insertSnippetAt(dropPos, `[${label}](${relLink})`)
+    return true
+  }
+
+  function onSectionDragOver(event: DragEvent) {
+    if (readonly || !rel) return
+    const types = event.dataTransfer?.types ?? []
+    if (types.includes('Files') || types.includes(JOTT_TREE_DRAG_MIME)) {
+      event.preventDefault()
+      if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy'
+      draggingFiles = true
+    }
+  }
+
+  function onSectionDragLeave(event: DragEvent) {
+    if (!section || (event.relatedTarget instanceof Node && section.contains(event.relatedTarget))) return
+    draggingFiles = false
+  }
+
+  function safeDropPos(event: DragEvent, v: EditorView | undefined): number | null {
+    if (!v || typeof event.clientX !== 'number' || typeof event.clientY !== 'number' || !Number.isFinite(event.clientX) || !Number.isFinite(event.clientY)) {
+      return null
+    }
+    try {
+      return v.posAtCoords({ x: event.clientX, y: event.clientY })
+    } catch {
+      return null
+    }
+  }
+
+  function onSectionDrop(event: DragEvent) {
+    draggingFiles = false
+    if (readonly || !rel || !event.dataTransfer) return
+    const pos = showsEditor(mode) ? safeDropPos(event, view) : null
+    const treeRel = event.dataTransfer.getData(JOTT_TREE_DRAG_MIME)
+    if (treeRel) {
+      event.preventDefault()
+      event.stopPropagation()
+      handleTreeItemDrop(treeRel, pos)
+      return
+    }
+    const images = extractImageFiles(event.dataTransfer)
+    if (images.length > 0) {
+      event.preventDefault()
+      event.stopPropagation()
+      void importImageFiles(images, pos)
+    }
   }
 
   /** Which side moved last, so the other side's answering scroll is not taken as a new move. */
@@ -749,8 +979,36 @@
     return true
   }
 
-  /** A click on a task's `[ ]` ticks it; a click anywhere else on the line is an ordinary click. */
+  /** Ctrl+Click / Cmd+Click on a `[label](href)` or `[[wikilink]]` inside CodeMirror opens the target. */
+  function ctrlClickLink(event: MouseEvent, v: EditorView): boolean {
+    if (event.button !== 0 || !(event.ctrlKey || event.metaKey)) return false
+    const pos = v.posAtCoords({ x: event.clientX, y: event.clientY }, false)
+    const line = v.state.doc.lineAt(pos)
+    const col = pos - line.from
+    for (const m of line.text.matchAll(/\[\[([^\]|\n]+)(?:\|[^\]\n]+)?\]\]/g)) {
+      const start = m.index ?? 0
+      const end = start + m[0].length
+      if (col >= start && col <= end) {
+        event.preventDefault()
+        followLink({ href: null, wikilink: m[1].trim() })
+        return true
+      }
+    }
+    for (const m of line.text.matchAll(/!?\[[^\]]*\]\(([^)\s]+)(?:\s+"[^"]*")?\)/g)) {
+      const start = m.index ?? 0
+      const end = start + m[0].length
+      if (col >= start && col <= end) {
+        event.preventDefault()
+        followLink({ href: m[1].trim(), wikilink: null })
+        return true
+      }
+    }
+    return false
+  }
+
+  /** A click on a task's `[ ]` ticks it; Ctrl+Click follows a link; anything else is an ordinary click. */
   function clickBox(event: MouseEvent, v: EditorView): boolean {
+    if (ctrlClickLink(event, v)) return true
     if (event.button !== 0 || event.shiftKey || event.ctrlKey || event.metaKey || event.altKey || !canEdit(v)) return false
     const pos = v.posAtCoords({ x: event.clientX, y: event.clientY }, false)
     const line = v.state.doc.lineAt(pos)
@@ -830,10 +1088,34 @@
           return true
         },
         mousedown: clickBox,
+        paste: (event, v) => {
+          if (!canEdit(v)) return false
+          const images = extractImageFiles(event.clipboardData)
+          if (images.length === 0) return false
+          event.preventDefault()
+          void importImageFiles(images, v.state.selection.main.head)
+          return true
+        },
+        drop: (event, v) => {
+          draggingFiles = false
+          if (!canEdit(v) || !event.dataTransfer) return false
+          const pos = safeDropPos(event, v)
+          const treeRel = event.dataTransfer.getData(JOTT_TREE_DRAG_MIME)
+          if (treeRel) {
+            event.preventDefault()
+            return handleTreeItemDrop(treeRel, pos)
+          }
+          const images = extractImageFiles(event.dataTransfer)
+          if (images.length === 0) return false
+          event.preventDefault()
+          void importImageFiles(images, pos)
+          return true
+        },
       }),
       // Read untracked on purpose: this runs inside the effect that opens a note, and a keystroke in the
       // search box must not re-run that effect — it would rebuild the buffer under someone typing (§4).
       highlighter.of(highlightExtension(untrack(() => highlight), untrack(() => highlightPrefix))),
+      findHighlighter.of([]),
     ]
   }
 
@@ -950,6 +1232,7 @@
     if (update.transactions.some((tr) => tr.docChanged && tr.annotation(Transaction.userEvent) !== undefined && !tr.isUserEvent('input.okf'))) {
       changedSinceStamp = true
     }
+    if (findOpen) refreshFindMatches(false)
     scheduleDerived()
     const text = view.state.doc.toString()
     void hashText(text).then((hash) => (currentHash = hash))
@@ -1025,7 +1308,31 @@
   const mirroredLength = $derived(note?.mirrored ? note.mirrored.text.length : 0)
 </script>
 
-<section class="editor" bind:this={section}>
+<!-- svelte-ignore a11y_no_static_element_interactions -->
+<section
+  class="editor"
+  class:drop-active={draggingFiles && !readonly && rel !== null}
+  bind:this={section}
+  ondragover={onSectionDragOver}
+  ondragleave={onSectionDragLeave}
+  ondrop={onSectionDrop}
+>
+  {#if findOpen && rel !== null}
+    <FindBar
+      bind:this={findBarRef}
+      bind:query={findQuery}
+      currentIndex={findIndex}
+      totalMatches={findMatches.length}
+      onnext={() => stepFind(1)}
+      onprev={() => stepFind(-1)}
+      onclose={closeFind}
+    />
+  {/if}
+  {#if draggingFiles && !readonly && rel !== null}
+    <div class="drop-overlay" aria-hidden="true" data-testid="editor-drop-overlay">
+      <span>Drop image to save in <code>assets/</code> and insert into note</span>
+    </div>
+  {/if}
   {#if readonly && rel}
     <p class="banner quiet" data-testid="read-only">
       This is note-processor’s own index. Read it if you like — Jott will not edit it, and np rewrites it on the next pass.
@@ -1122,6 +1429,7 @@
       {#if showsPreview(mode)}
         <Preview
           html={previewHtml}
+          {rel}
           bind:scroller={previewScroller}
           onlink={followLink}
           ontask={toggleTaskLine}
@@ -1130,6 +1438,13 @@
         />
       {/if}
     </div>
+    {#if links && rel !== null}
+      <BacklinksPanel
+        {links}
+        onopen={(src, hl) => onopenbacklink?.(src, hl)}
+        onjump={jumpTo}
+      />
+    {/if}
     {#if bubble && !readonly}
       <!-- Over the selection, only while there is one. `mousedown` is stopped so a press keeps the selection it acts on. -->
       <div
@@ -1386,6 +1701,47 @@
     /* A tint of the ink rather than a fixed yellow, so it reads on both papers (see the palette tests). */
     background: color-mix(in srgb, currentColor 24%, transparent);
     border-radius: 2px;
+  }
+  .cm :global(.cm-jott-find) {
+    background: color-mix(in srgb, var(--accent) 22%, transparent);
+    border-radius: 2px;
+  }
+  .cm :global(.cm-jott-find-active) {
+    background: color-mix(in srgb, #e5a00d 45%, transparent);
+    box-shadow: 0 0 0 1px color-mix(in srgb, #e5a00d 75%, transparent);
+    border-radius: 2px;
+  }
+  .cm :global(.cm-jott-image-wrap) {
+    display: block;
+    margin: 0.35rem 0 0.5rem;
+  }
+  .cm :global(.cm-jott-inline-image) {
+    max-width: 100%;
+    max-height: 360px;
+    height: auto;
+    border-radius: 6px;
+    border: 1px solid var(--line);
+    display: block;
+  }
+  .drop-overlay {
+    position: absolute;
+    inset: 8px;
+    z-index: 20;
+    pointer-events: none;
+    border: 2px dashed var(--accent);
+    border-radius: 10px;
+    background: color-mix(in srgb, var(--accent) 8%, transparent);
+    display: grid;
+    place-items: center;
+    font-size: 13.5px;
+    font-weight: 500;
+    color: var(--ink);
+  }
+  .drop-overlay span {
+    padding: 8px 14px;
+    border-radius: 8px;
+    background: var(--paper);
+    box-shadow: 0 4px 16px rgb(0 0 0 / 12%);
   }
   .cm :global(.cm-gutters) {
     background: var(--paper);

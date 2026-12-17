@@ -671,7 +671,7 @@ async fn what_the_window_receives_is_named_exactly_as_ipc_ts_says() {
     let search = serde_json::to_value(SearchResults {
         hits: vec![HitDto { path: "a.md".into(), snippet: None, kind: "note".into(), score: 1.0, bm25: None,
                             cosine: None, matched_exactly: None, rerank_score: None, rerank_rank_before: None,
-                            rerank_rank_after: None }],
+                            rerank_rank_after: None, source_note: None, linked_notes: vec![], linked_from: 0 }],
         mode: "keyword".into(),
         vectors: false,
         offline: false,
@@ -687,7 +687,8 @@ async fn what_the_window_receives_is_named_exactly_as_ipc_ts_says() {
     .expect("search");
     assert_eq!(search, json!({ "hits": [{"path": "a.md", "snippet": null, "kind": "note", "score": 1.0, "bm25": null,
                                          "cosine": null, "matchedExactly": null, "rerankScore": null,
-                                         "rerankRankBefore": null, "rerankRankAfter": null}],
+                                         "rerankRankBefore": null, "rerankRankAfter": null,
+                                         "sourceNote": null, "linkedNotes": [], "linkedFrom": 0}],
                                  "mode": "keyword", "vectors": false, "offline": false, "reason": null,
                                  "indexed": null, "keywordUsed": null, "semanticUsed": null, "notice": null,
                                  "prefixUsed": null, "prefixTerms": [], "rerank": null }));
@@ -696,7 +697,8 @@ async fn what_the_window_receives_is_named_exactly_as_ipc_ts_says() {
     let widened = serde_json::to_value(SearchResults {
         hits: vec![HitDto { path: "a.md".into(), snippet: Some("my [grandmother] kept".into()), kind: "note".into(),
                             score: 1.1, bm25: None, cosine: Some(0.82), matched_exactly: Some(false),
-                            rerank_score: Some(5.4), rerank_rank_before: Some(3), rerank_rank_after: Some(1) }],
+                            rerank_score: Some(5.4), rerank_rank_before: Some(3), rerank_rank_after: Some(1),
+                            source_note: None, linked_notes: vec![], linked_from: 0 }],
         mode: "hybrid".into(),
         vectors: true,
         offline: false,

@@ -4,6 +4,7 @@
   // Everything shown here is np's (`items.list`) or the file core just wrote — the page keeps no list of its own, so
   // a note edited in the editor and a box ticked here can never disagree for longer than one scan.
 
+  import { untrack } from 'svelte'
   import * as ipc from './ipc'
   import type { Item, TodayOutcome } from './ipc'
   import {
@@ -25,6 +26,7 @@
     refreshSignal = 0,
     onopen,
     onchanged,
+    onfinishday = null,
   }: {
     /** The open folder; the page starts over when it changes. */
     vault: string
@@ -33,6 +35,8 @@
     onopen: (rel: string) => void
     /** A file was written or created, so the tree should list again. */
     onchanged: () => void
+    /** Optional AI cleanup / summary of today's notes through the chat panel. */
+    onfinishday?: ((today: string) => void) | null
   } = $props()
 
   const storage = typeof localStorage === 'undefined' ? undefined : localStorage
@@ -100,7 +104,7 @@
   })
 
   // np indexed something (a save, a tick, the file core just wrote): read the tasks again, write nothing.
-  let lastSignal = refreshSignal
+  let lastSignal = untrack(() => refreshSignal)
   $effect(() => {
     if (refreshSignal === lastSignal) return
     lastSignal = refreshSignal
@@ -211,6 +215,11 @@
       <button type="button" class="primary" data-testid="today-open" onclick={() => onopen(todayRel(today))}>
         Open today’s note
       </button>
+      {#if onfinishday}
+        <button type="button" data-testid="today-finish" onclick={() => onfinishday(today)}>
+          Finish day with AI…
+        </button>
+      {/if}
       <form
         class="new"
         onsubmit={(event) => {

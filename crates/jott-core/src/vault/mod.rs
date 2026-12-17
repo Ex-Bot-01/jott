@@ -2,6 +2,8 @@
 
 pub mod buffers;
 pub mod files;
+pub mod images;
+pub mod links;
 pub mod stamps;
 pub mod store;
 pub mod walk;

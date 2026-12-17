@@ -291,6 +291,42 @@ const serverStub = vi.hoisted(() => {
   })
   return { fresh, view: fresh(), calls: [] as { cmd: string; args: Record<string, unknown> }[] }
 })
+const usabilityStub = vi.hoisted(() => ({
+  links: {
+    indexed: true,
+    incoming: [] as { src: string; line: number; kind: string; target: string; snippet: string }[],
+    outgoing: [] as { dst: string | null; line: number; kind: string; target: string }[],
+    unresolved: [] as { src: string; line: number; kind: string; target: string; snippet: string }[],
+  },
+  relinkPlan: null as null | {
+    from: string
+    to: string
+    edits: {
+      id: string
+      src: string
+      line: number
+      colStart: number
+      colEnd: number
+      before: string
+      after: string
+      ambiguous: boolean
+      snippet: string
+    }[]
+  },
+  appliedRelinks: [] as unknown[],
+  savedImages: [] as { name: string; base64: string }[],
+  extras: {
+    images: [] as {
+      rel: string
+      name: string
+      size: number
+      mtimeMs: number | null
+      altTexts: string[]
+      linkedNotes: string[]
+    }[],
+    tags: [] as { tag: string; count: number; notes: string[] }[],
+  },
+}))
 
 const isTauri = vi.hoisted(() => vi.fn(() => true))
 vi.mock('@tauri-apps/api/core', () => ({
@@ -863,6 +899,39 @@ vi.mock('@tauri-apps/api/core', () => ({
         if (cmd === 'embed_server_allow') serverStub.view = { ...v, allowedHere: true }
         return Promise.resolve(structuredClone(serverStub.view))
       }
+      case 'list_links':
+        if (session.current === null) return Promise.reject({ kind: 'noVault', message: 'no vault is open' })
+        return Promise.resolve(structuredClone(usabilityStub.links))
+      case 'preview_relink': {
+        const { from, to } = args as { from: string; to: string }
+        if (usabilityStub.relinkPlan) return Promise.resolve(structuredClone(usabilityStub.relinkPlan))
+        return Promise.resolve({ from, to, edits: [] })
+      }
+      case 'apply_relink': {
+        const edits = JSON.parse(JSON.stringify((args as { edits: { src: string }[] }).edits)) as { src: string }[]
+        usabilityStub.appliedRelinks.push(edits)
+        return Promise.resolve([...new Set(edits.map((e) => e.src))])
+      }
+      case 'save_image_asset': {
+        const { name, base64 } = args as { name: string; base64: string }
+        usabilityStub.savedImages.push({ name, base64 })
+        const stem = name.replace(/\.[^.]+$/, '').replace(/[^a-zA-Z0-9_-]/g, '-') || 'image'
+        const rel = `assets/${stem}.png`
+        return Promise.resolve({ rel, alt: stem.replace(/[-_]/g, ' '), deduplicated: false })
+      }
+      case 'read_vault_image': {
+        const rel = String((args as { rel?: string } | undefined)?.rel ?? 'assets/image.png')
+        const png1x1 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='
+        return Promise.resolve({ rel, mime: 'image/png', base64: png1x1, size: 68 })
+      }
+      case 'vault_index_extras':
+        if (session.current === null) return Promise.reject({ kind: 'noVault', message: 'no vault is open' })
+        return Promise.resolve(structuredClone(usabilityStub.extras))
+      case 'resolve_entry_path': {
+        if (session.current === null) return Promise.reject({ kind: 'noVault', message: 'no vault is open' })
+        const rel = (args as { rel?: string | null } | undefined)?.rel
+        return Promise.resolve(rel ? `${session.current}\\${rel.replace(/\//g, '\\')}` : session.current)
+      }
       default:
         return Promise.reject(new Error(`the window asked for a command nobody stubbed: ${cmd}`))
     }
@@ -1138,6 +1207,12 @@ describe('the window mounts', () => {
     focused.current = true
     moveCalls.current = []
     picked.current = null
+    hashedNotes.clear()
+    usabilityStub.links = { indexed: true, incoming: [], outgoing: [], unresolved: [] }
+    usabilityStub.relinkPlan = null
+    usabilityStub.appliedRelinks = []
+    usabilityStub.savedImages = []
+    usabilityStub.extras = { images: [], tags: [] }
     session.current = null
     madeFolders.current = []
     renameCommands.current = []
@@ -2543,23 +2618,23 @@ describe('the window mounts', () => {
   })
 
 
-  it('keeps the daily note out of the window', async () => {
-    // The start page, its tasks and the today keys are out of the window for now; the core commands stay for later.
+  it('keeps the daily note quiet at launch until Today is asked for', async () => {
+    // Opening a folder runs no daily pass automatically; pressing Ctrl+Shift+T or clicking Today opens it on demand.
     scenario.current = 'vault'
     const { errors } = await start()
     await vi.waitFor(() => expect(document.querySelector('[data-testid="empty-state"]')).not.toBeNull(), { timeout: 2000 })
-    expect(document.querySelector('[data-testid="today"]'), 'no start page').toBeNull()
-    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'T', ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true }))
-    window.dispatchEvent(new KeyboardEvent('keydown', { key: 't', ctrlKey: true, bubbles: true, cancelable: true }))
-    await new Promise((resolve) => setTimeout(resolve, 60))
-    expect(commands, 'nothing asks core for the daily loop').not.toContain('open_today')
+    expect(document.querySelector('[data-testid="today"]'), 'not shown before asked').toBeNull()
+    expect(commands, 'nothing asks core for the daily loop on cold open').not.toContain('open_today')
     expect(commands).not.toContain('list_items')
+
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'T', ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true }))
+    await vi.waitFor(() => expect(document.querySelector('[data-testid="today"]')).not.toBeNull(), { timeout: 2000 })
+    expect(commands).toContain('open_today')
+    expect(commands).toContain('list_items')
     expect(errors).toEqual([])
   })
 
-  it('closes the note that is open', async () => {
-    // "I see no close or X button where I can close my current note." Close lives in the note's ⋯ menu, on Ctrl+W
-    // and on Escape; with nothing open, there is no menu to offer it.
+  it('closes the note on Ctrl+W or Close, while Escape leaves the note open', async () => {
     scenario.current = 'vault'
     const { errors } = await start()
 
@@ -2573,19 +2648,16 @@ describe('the window mounts', () => {
     await vi.waitFor(() => expect(document.querySelector('.cm > .cm-editor')).toBeNull(), { timeout: 2000 })
     expect(document.querySelector('[data-testid="empty-state"]'), 'with a folder open, the empty pane lists recent notes').not.toBeNull()
     expect(document.querySelector('[data-testid="note-menu"]'), 'and the menu goes with the note').toBeNull()
-    // Closing is not saving. Nothing was dirty, and even so: no write went anywhere.
     expect(commands).not.toContain('save_note')
 
-    // Ctrl+W, from anywhere.
-    ;(document.querySelector('.tree button[data-kind="Note"]') as HTMLElement).dispatchEvent(new MouseEvent('click', { bubbles: true }))
-    await vi.waitFor(() => expect(document.querySelector('.cm > .cm-editor')).not.toBeNull(), { timeout: 2000 })
-    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'w', ctrlKey: true, bubbles: true, cancelable: true }))
-    await vi.waitFor(() => expect(document.querySelector('.cm > .cm-editor')).toBeNull(), { timeout: 2000 })
-
-    // The same key as always, from the body.
+    // Bare Escape never throws away the open note; Ctrl+W closes it explicitly.
     ;(document.querySelector('.tree button[data-kind="Note"]') as HTMLElement).dispatchEvent(new MouseEvent('click', { bubbles: true }))
     await vi.waitFor(() => expect(document.querySelector('.cm > .cm-editor')).not.toBeNull(), { timeout: 2000 })
     document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    await new Promise((resolve) => setTimeout(resolve, 60))
+    expect(document.querySelector('.cm > .cm-editor'), 'Escape leaves the note open').not.toBeNull()
+
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'w', ctrlKey: true, bubbles: true, cancelable: true }))
     await vi.waitFor(() => expect(document.querySelector('.cm > .cm-editor')).toBeNull(), { timeout: 2000 })
 
     // The note the window just had open is first in the recent list.
@@ -3208,9 +3280,10 @@ describe('the window mounts', () => {
       expect(document.querySelector('.cm > .cm-editor'), 'the note is still open behind it').not.toBeNull()
 
       expect(document.querySelector('[data-testid="close-settings"]'), 'the panel is gone').toBeNull()
-      // A second press now has nothing above the note to dismiss, so it closes the note — one thing per press.
+      // A second Escape press has no overlay left to dismiss and keeps the note safely open.
       document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
-      await vi.waitFor(() => expect(document.querySelector('.cm > .cm-editor')).toBeNull(), { timeout: 2000 })
+      await new Promise((resolve) => setTimeout(resolve, 60))
+      expect(document.querySelector('.cm > .cm-editor')).not.toBeNull()
       expect(errors).toEqual([])
     })
   })
@@ -3262,9 +3335,10 @@ describe('the window mounts', () => {
     expect(document.querySelector('.cm > .cm-editor'), 'cancelling a dialog is not closing a note').not.toBeNull()
     expect(moveCalls.current, 'and it sent nothing').toEqual([])
 
-    // Now nothing covers the screen, so the next press is the one that closes the note.
+    // Now nothing covers the screen: another Escape press leaves the note safely open.
     document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
-    await vi.waitFor(() => expect(document.querySelector('.cm > .cm-editor')).toBeNull(), { timeout: 2000 })
+    await new Promise((resolve) => setTimeout(resolve, 60))
+    expect(document.querySelector('.cm > .cm-editor'), 'bare Escape never throws away the open note').not.toBeNull()
     expect(errors).toEqual([])
   })
 
@@ -5116,6 +5190,187 @@ describe('the window mounts', () => {
       const write = okfStub.calls.find((c) => c.cmd === 'okf_import_write')!.args as { accepted: { bundle: string; concepts: { path: string }[] } }
       expect(write.accepted.bundle).toBe('knowledge')
       expect(write.accepted.concepts.map((c) => c.path)).toEqual(['notes/travel.md'])
+      expect(errors).toEqual([])
+    })
+  })
+
+  describe('usability, navigation, backlinks, relinking, and vault images', () => {
+    const q = (id: string) => document.querySelector(`[data-testid="${id}"]`) as HTMLElement | null
+
+    it('opens in-note Find on Ctrl+F when a note is open, counts matches, and dismisses on Escape', async () => {
+      scenario.current = 'vault'
+      const { errors } = await start()
+      ;(document.querySelector('.tree button[data-kind="Note"]') as HTMLElement).click()
+      await vi.waitFor(() => expect(document.querySelector('.cm > .cm-editor')).not.toBeNull(), { timeout: 2000 })
+
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'f', ctrlKey: true, bubbles: true, cancelable: true }))
+      await vi.waitFor(() => expect(q('find-bar')).not.toBeNull(), { timeout: 2000 })
+      const input = q('find-in-note-input') as HTMLInputElement
+      input.value = 'kumquat'
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+      await vi.waitFor(() => expect(q('find-count')?.textContent?.trim()).toBe('1 of 1'))
+
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+      await vi.waitFor(() => expect(q('find-bar')).toBeNull())
+      expect(document.querySelector('.cm > .cm-editor'), 'note stays open after closing find bar').not.toBeNull()
+      expect(errors).toEqual([])
+    })
+
+    it('navigates Back and Forward across notes and pins a reference note beside the editor', async () => {
+      scenario.current = 'vault'
+      extraNodes.list = [{ rel: 'family.md', kind: 'Note', size: 42, mtimeMs: 1_700_000_000_200, state: 'Embedded' }]
+      const { errors } = await start()
+      await vi.waitFor(() => expect(document.querySelectorAll('.tree button[data-kind="Note"]').length).toBe(2), { timeout: 2000 })
+
+      const rows = [...document.querySelectorAll('.tree button[data-kind="Note"]')] as HTMLElement[]
+      rows[0].click()
+      await vi.waitFor(() => expect(q('note-name')?.textContent).toContain('family'))
+      q('pin-note')!.click()
+      await vi.waitFor(() => expect(q('pinned-pane')).not.toBeNull())
+
+      rows[1].click()
+      await vi.waitFor(() => expect(q('note-name')?.textContent).toContain('inbox'))
+      expect((q('nav-back') as HTMLButtonElement).disabled).toBe(false)
+
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', altKey: true, bubbles: true, cancelable: true }))
+      await vi.waitFor(() => expect(q('note-name')?.textContent).toContain('family'))
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', altKey: true, bubbles: true, cancelable: true }))
+      await vi.waitFor(() => expect(q('note-name')?.textContent).toContain('inbox'))
+      expect(errors).toEqual([])
+    })
+
+    it('surfaces backlinks from links.list and offers safe link rewriting on move', async () => {
+      scenario.current = 'vault'
+      usabilityStub.links = {
+        indexed: true,
+        incoming: [{ src: 'journal.md', line: 4, kind: 'wiki', target: 'inbox', snippet: 'See [[inbox]] for details' }],
+        outgoing: [{ dst: null, line: 2, kind: 'wiki', target: 'missing-target' }],
+        unresolved: [{ src: 'inbox.md', line: 2, kind: 'wiki', target: 'missing-target', snippet: '[[missing-target]]' }],
+      }
+      usabilityStub.relinkPlan = {
+        from: 'inbox.md',
+        to: 'archive/inbox.md',
+        edits: [
+          {
+            id: 'journal.md:4:4',
+            src: 'journal.md',
+            line: 4,
+            colStart: 4,
+            colEnd: 13,
+            before: '[[inbox]]',
+            after: '[[archive/inbox]]',
+            ambiguous: false,
+            snippet: 'See [[inbox]]',
+          },
+        ],
+      }
+      const { errors } = await start()
+      ;(document.querySelector('.tree button[data-kind="Note"]') as HTMLElement).click()
+      await vi.waitFor(() => expect(q('backlinks-panel')).not.toBeNull(), { timeout: 2000 })
+      expect(q('backlinks-toggle')?.textContent).toContain('1 backlink')
+      expect(q('backlinks-toggle')?.textContent).toContain('1 unresolved')
+
+      // Trigger Move to… -> archive
+      noteMenu()
+      ;(q('editor-move') as HTMLButtonElement).click()
+      await vi.waitFor(() => expect(document.querySelector('[data-testid="new-folder-name"]')).not.toBeNull())
+      const folderInput = document.querySelector('[data-testid="new-folder-name"]') as HTMLInputElement
+      folderInput.value = 'archive'
+      folderInput.dispatchEvent(new Event('input', { bubbles: true }))
+      ;(document.querySelector('[data-testid="create-and-move"]') as HTMLButtonElement).click()
+
+      await vi.waitFor(() => expect(q('relink-dialog')).not.toBeNull(), { timeout: 2000 })
+      ;(q('relink-update-all') as HTMLButtonElement).click()
+      await vi.waitFor(() => expect(q('relink-dialog')).toBeNull())
+      expect(usabilityStub.appliedRelinks).toHaveLength(1)
+      expect(errors).toEqual([])
+    })
+
+    it('drops an image into assets/, renders local images in preview, searches images/#tags explicitly, and reports skipped images calmly', async () => {
+      scenario.current = 'vault'
+      hashedNotes.set('inbox.md', '# Inbox\n\n![Kestrel diagram](assets/kestrel.png)\n')
+      usabilityStub.extras = {
+        images: [
+          {
+            rel: 'assets/kestrel.png',
+            name: 'kestrel.png',
+            size: 1024,
+            mtimeMs: 1_700_000_000_000,
+            altTexts: ['Kestrel diagram'],
+            linkedNotes: ['inbox.md'],
+          },
+        ],
+        tags: [{ tag: 'ornithology', count: 1, notes: ['inbox.md'] }],
+      }
+      const { errors } = await start()
+      ;(document.querySelector('.tree button[data-kind="Note"]') as HTMLElement).click()
+      await vi.waitFor(() => expect(document.querySelector('.cm > .cm-editor')).not.toBeNull(), { timeout: 2000 })
+
+      // Switch to Split view and verify the local vault image hydrates into an <img> with a blob: URL!
+      ;(document.querySelector('[data-view="split"]') as HTMLButtonElement).click()
+      await vi.waitFor(() => {
+        const img = document.querySelector('.preview img.vault-preview-img') as HTMLImageElement | null
+        expect(img).not.toBeNull()
+        expect(img!.src).toContain('blob:')
+      }, { timeout: 2000 })
+
+      // Drop a PNG file onto the editor -> saved into `assets/` and inserted into the markdown buffer.
+      const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+      const droppedFile = new File([pngBytes], 'Gate Sketch.png', { type: 'image/png' })
+      const dropEvent = new Event('drop', { bubbles: true, cancelable: true }) as DragEvent
+      Object.defineProperty(dropEvent, 'dataTransfer', {
+        value: {
+          types: ['Files'],
+          files: [droppedFile],
+          items: [{ kind: 'file', getAsFile: () => droppedFile }],
+          getData: () => '',
+        },
+      })
+      document.querySelector('section.editor')!.dispatchEvent(dropEvent)
+      await vi.waitFor(() => expect(usabilityStub.savedImages.length).toBe(1), { timeout: 2000 })
+      await vi.waitFor(() => {
+        const view = EditorView.findFromDOM(document.querySelector('.cm-content') as HTMLElement)!
+        expect(view.state.doc.toString()).toContain('![Gate Sketch](assets/Gate-Sketch.png)')
+      })
+
+      // Search explicitly for Images and #Tags in Ctrl+P palette.
+      const box = searchBox()
+      ;(document.querySelector('[data-scope="images"]') as HTMLButtonElement).click()
+      box.value = 'Kestrel'
+      box.dispatchEvent(new Event('input', { bubbles: true }))
+      await vi.waitFor(() => expect(document.querySelector('[data-image-rel="assets/kestrel.png"]')).not.toBeNull())
+
+      ;(document.querySelector('[data-scope="tags"]') as HTMLButtonElement).click()
+      box.value = 'orni'
+      box.dispatchEvent(new Event('input', { bubbles: true }))
+      await vi.waitFor(() => expect(document.querySelector('[data-testid="palette-tag-row"]')?.textContent).toContain('#ornithology'))
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+
+      // Emit an EmbedReport where images were skipped (text-only model) and verify StatusPopover explains it calmly.
+      const emit = handlers.get('ingest://event')!
+      emit({
+        embedded: {
+          model: 'qwen-embed',
+          chunks_seen: 2,
+          current: 2,
+          embedded: 2,
+          refused_budget: 0,
+          busy_gap: 0,
+          errors: 0,
+          images_seen: 1,
+          images_embedded: 0,
+          images_refused: 1,
+          images_pruned: 0,
+          images_unchecked: 0,
+          images_sweep_ran: true,
+          image_refusals: [{ path: 'assets/kestrel.png', class: 'vision-unavailable' }],
+          verification: 'self-consistent',
+          offline: false,
+          fetched: null,
+        },
+      } satisfies IngestEvent)
+      ;(q('status-item') as HTMLButtonElement).click()
+      await vi.waitFor(() => expect(q('image-embed-summary')?.textContent).toContain('1 image skipped during embedding'))
       expect(errors).toEqual([])
     })
   })

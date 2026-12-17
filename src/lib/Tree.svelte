@@ -4,6 +4,7 @@
 
   import type { Row } from './tree'
   import { displayName } from './palette'
+  import { JOTT_TREE_DRAG_MIME } from './vaultImages'
 
   let {
     rows,
@@ -14,6 +15,7 @@
     onselectfolder,
     selectedFolder = null,
     onmenu,
+    onmoveinto,
   }: {
     rows: Row[]
     /** Open folders. A `Set` the parent replaces, because Svelte 5 notices reassignment, not mutation. */
@@ -28,7 +30,41 @@
     onselectfolder?: (rel: string | null) => void
     selectedFolder?: string | null
     onmenu?: (rel: string | null, x: number, y: number) => void
+    /** Drag-and-drop move: move `fromRel` into `destFolder` (`''` means vault root). */
+    onmoveinto?: (fromRel: string, destFolder: string) => void
   } = $props()
+
+  let dropFolder = $state<string | null>(null)
+
+  function onRowDragStart(event: DragEvent, row: Row) {
+    if (row.greyed || !event.dataTransfer) {
+      event.preventDefault()
+      return
+    }
+    event.dataTransfer.setData(JOTT_TREE_DRAG_MIME, row.rel)
+    event.dataTransfer.setData('text/plain', row.rel)
+    event.dataTransfer.effectAllowed = 'copyMove'
+  }
+
+  function onFolderDragOver(event: DragEvent, folderRel: string) {
+    if (!onmoveinto || !event.dataTransfer?.types.includes(JOTT_TREE_DRAG_MIME)) return
+    event.preventDefault()
+    event.stopPropagation()
+    event.dataTransfer.dropEffect = 'move'
+    dropFolder = folderRel
+  }
+
+  function onFolderDrop(event: DragEvent, folderRel: string) {
+    dropFolder = null
+    if (!onmoveinto || !event.dataTransfer) return
+    const dragged = event.dataTransfer.getData(JOTT_TREE_DRAG_MIME)
+    if (!dragged || dragged === folderRel || folderRel.startsWith(`${dragged}/`)) return
+    const currentFolder = dragged.includes('/') ? dragged.slice(0, dragged.lastIndexOf('/')) : ''
+    if (currentFolder === folderRel) return
+    event.preventDefault()
+    event.stopPropagation()
+    onmoveinto(dragged, folderRel)
+  }
 
   /** A folder opens or closes; everything else opens in the editor — including np's own catalogue, which used to
    * swallow the click. Refusing to *look* was never the point of refusing to *write*: a tester who wondered what
@@ -52,6 +88,12 @@
 
 <ul
   class="tree"
+  class:drop-root={dropFolder === ''}
+  ondragover={(event) => onFolderDragOver(event, '')}
+  ondragleave={() => {
+    if (dropFolder === '') dropFolder = null
+  }}
+  ondrop={(event) => onFolderDrop(event, '')}
   oncontextmenu={(event) => {
     // Empty ground: only creating is on offer there, which is `actionsFor(null)`'s business, not this file's.
     event.preventDefault()
@@ -65,13 +107,21 @@
         type="button"
         data-kind={row.kind}
         data-rel={row.rel}
+        draggable={!row.greyed}
         class:selected={selected === row.rel || selectedFolder === row.rel}
+        class:drop-target={row.kind === 'Folder' && dropFolder === row.rel}
         class:greyed={row.greyed}
         class:folder={row.kind === 'Folder'}
         style:padding-inline-start={`${0.4 + row.depth * 0.85}rem`}
         title={row.title || row.rel}
         aria-expanded={row.kind === 'Folder' ? row.hasChildren && open.has(row.rel) : undefined}
         onclick={() => click(row)}
+        ondragstart={(event) => onRowDragStart(event, row)}
+        ondragover={(event) => row.kind === 'Folder' && onFolderDragOver(event, row.rel)}
+        ondragleave={() => {
+          if (dropFolder === row.rel) dropFolder = null
+        }}
+        ondrop={(event) => row.kind === 'Folder' && onFolderDrop(event, row.rel)}
         oncontextmenu={(event) => {
           event.stopPropagation()
           event.preventDefault()
@@ -79,12 +129,8 @@
           return false
         }}
       >
-        <!-- A folder carries a mark at every age. It used to get one only once it had children, which meant the folder
-             you had just made was bold text and nothing else — indistinguishable from a note, and read as "nothing
-             happened". `·` is a folder with nothing in it yet: the column never jumps, and closing an empty folder does
-             not pretend there was something to close. -->
         <span class="twisty" class:faint={row.kind === 'Folder' && !row.hasChildren} aria-hidden="true">
-          {row.kind === 'Folder' ? (row.hasChildren ? (open.has(row.rel) ? '▾' : '▸') : '·') : ''}
+          {row.kind === 'Folder' ? (row.hasChildren ? (open.has(row.rel) ? '▾' : '▸') : '·') : row.kind === 'Image' ? '🖼' : ''}
         </span>
         <span class="name">{row.kind === 'Note' ? displayName(row.name) : row.name}</span>
         {#if row.tone !== 'none'}
@@ -181,6 +227,19 @@
   }
   .marker[data-tone='embedded'] .disc {
     background: #2f9e44;
+    opacity: 0.24;
+    transition: opacity 0.12s ease;
+  }
+  .tree button:hover .marker[data-tone='embedded'] .disc,
+  .tree button.selected .marker[data-tone='embedded'] .disc {
+    opacity: 1;
+  }
+  .tree button.drop-target {
+    outline: 1.5px dashed var(--accent);
+    background: color-mix(in srgb, var(--accent) 12%, transparent);
+  }
+  .tree.drop-root {
+    box-shadow: inset 0 0 0 1.5px var(--accent);
   }
   .marker[data-tone='queued'] .disc {
     /* Half-filled: indexed, no vectors yet. Two solid dots of different colours would be a colour-matching test,
