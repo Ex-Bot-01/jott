@@ -13,6 +13,7 @@ function inline(text: string): string {
     .replace(/`([^`]+)`/g, '<code>$1</code>')
     .replace(/~~([^~]+)~~/g, '<del>$1</del>')
     .replace(/\[\[([^\]|]+)(?:\|([^\]]+))?\]\]/g, (_, target: string, label?: string) => `<a class="wikilink" href="#" data-wikilink="${target}">${label ?? target}</a>`)
+    .replace(/!\[([^\]]*)\]\(([^)]*)\)/g, '<a class="image" href="$2">$1</a>')
     .replace(/\[([^\]]+)\]\(([^)]*)\)/g, '<a href="$2">$1</a>')
 }
 

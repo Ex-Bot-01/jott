@@ -5,8 +5,13 @@
   // window, and `csp.test.ts` holds it to this file. Nothing here fetches anything: images are links, and a click on a
   // link is handed to the window, which decides whether it opens a note, opens outside, or does nothing.
 
+  import { tick } from 'svelte'
+  import { linkGoal } from './noteLinks'
+  import { isRasterImageName, loadVaultImageUrl } from './vaultImages'
+
   let {
     html,
+    rel = null,
     onlink,
     ontask,
     onjump,
@@ -14,6 +19,8 @@
     readonly = false,
   }: {
     html: string
+    /** Vault-relative path of the rendered note, so relative local images resolve safely inside the vault. */
+    rel?: string | null
     /** A link was clicked: its address as written, or the target of a `[[wikilink]]`. */
     onlink: (link: { href: string | null; wikilink: string | null }) => void
     /** A task box was clicked: the source line its task is on. */
@@ -24,6 +31,45 @@
     scroller?: HTMLElement
     readonly?: boolean
   } = $props()
+
+  let articleEl = $state<HTMLElement | null>(null)
+
+  $effect(() => {
+    void html
+    const noteRel = rel ?? ''
+    let cancelled = false
+    void tick().then(() => {
+      if (cancelled || !articleEl) return
+      const anchors = articleEl.querySelectorAll<HTMLAnchorElement>('a.image')
+      for (const anchor of anchors) {
+        const href = anchor.getAttribute('href') ?? ''
+        const goal = linkGoal(href, noteRel)
+        if (goal.kind !== 'note' || !isRasterImageName(goal.rel)) continue
+        const altText = (anchor.textContent ?? '').trim()
+        void loadVaultImageUrl(goal.rel).then((blobUrl) => {
+          if (cancelled || !blobUrl || !anchor.isConnected) return
+          if (anchor.dataset.hydratedUrl === blobUrl) return
+          anchor.dataset.hydratedUrl = blobUrl
+          anchor.classList.add('hydrated-image')
+          anchor.textContent = ''
+          const img = document.createElement('img')
+          img.src = blobUrl
+          img.alt = altText || goal.rel
+          img.className = 'vault-preview-img'
+          anchor.appendChild(img)
+          if (altText) {
+            const cap = document.createElement('span')
+            cap.className = 'vault-preview-caption'
+            cap.textContent = altText
+            anchor.appendChild(cap)
+          }
+        })
+      }
+    })
+    return () => {
+      cancelled = true
+    }
+  })
 
   function onclick(event: MouseEvent) {
     const target = event.target instanceof Element ? event.target : null
@@ -59,7 +105,7 @@
 <div class="preview" bind:this={scroller} data-testid="preview">
   <!-- Task boxes and links are reached by mouse here; the editor half (or Ctrl+Enter there) is the keyboard route. -->
   <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
-  <article class="doc" {onclick} {ondblclick}>
+  <article class="doc" bind:this={articleEl} {onclick} {ondblclick}>
     {@html html}
   </article>
 </div>
@@ -118,8 +164,30 @@
     text-underline-offset: 2px;
     cursor: pointer;
   }
-  .doc :global(a.image)::before {
+  .doc :global(a.image:not(.hydrated-image))::before {
     content: '🖼 ';
+  }
+  .doc :global(a.image.hydrated-image) {
+    display: inline-grid;
+    gap: 4px;
+    max-width: 100%;
+    text-decoration: none;
+    margin: 0.35em 0;
+  }
+  .doc :global(.vault-preview-img) {
+    max-width: 100%;
+    max-height: 460px;
+    height: auto;
+    border-radius: 6px;
+    border: 1px solid var(--line);
+    display: block;
+  }
+  .doc :global(.vault-preview-caption) {
+    font-size: 0.84em;
+    color: var(--muted);
+  }
+  .doc :global(.task-anchor) {
+    display: none;
   }
   .doc :global(code) {
     font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace;

@@ -247,3 +247,59 @@ export function moveTo(rel: string, folder: string): string {
   // about what a folder is called.
   return `${folder}${nameOf(rel)}`
 }
+
+export type TreeSort = 'name' | 'modified'
+
+/** Sort sibling entries within each folder by name (default byte order) or most recently modified first, keeping
+ *  every parent folder directly ahead of its subtree so `flattenTree` works unchanged. */
+export function sortTreeNodes(nodes: NodeEntry[], sort: TreeSort): NodeEntry[] {
+  if (sort === 'name' || nodes.length <= 1) return nodes
+
+  // Compute effective mtime for folders as the max mtime in their subtree so active folders float up too.
+  const folderMtime = new Map<string, number>()
+  for (const node of nodes) {
+    if (node.kind === 'Folder') folderMtime.set(node.rel, node.mtimeMs ?? 0)
+  }
+  for (const node of nodes) {
+    const t = node.mtimeMs ?? 0
+    if (t <= 0) continue
+    let cut = node.rel.lastIndexOf('/')
+    while (cut > 0) {
+      const parent = node.rel.slice(0, cut)
+      if ((folderMtime.get(parent) ?? 0) < t) folderMtime.set(parent, t)
+      cut = parent.lastIndexOf('/')
+    }
+  }
+
+  const childrenOf = new Map<string, NodeEntry[]>()
+  for (const node of nodes) {
+    const cut = node.rel.lastIndexOf('/')
+    const parent = cut < 0 ? '' : node.rel.slice(0, cut)
+    let list = childrenOf.get(parent)
+    if (!list) {
+      list = []
+      childrenOf.set(parent, list)
+    }
+    list.push(node)
+  }
+
+  const out: NodeEntry[] = []
+  const visit = (parent: string) => {
+    const kids = childrenOf.get(parent)
+    if (!kids) return
+    kids.sort((a, b) => {
+      // Generated catalogues stay quiet at the bottom when sorting by modified time.
+      if ((a.kind === 'Generated') !== (b.kind === 'Generated')) return a.kind === 'Generated' ? 1 : -1
+      const ta = a.kind === 'Folder' ? (folderMtime.get(a.rel) ?? 0) : (a.mtimeMs ?? 0)
+      const tb = b.kind === 'Folder' ? (folderMtime.get(b.rel) ?? 0) : (b.mtimeMs ?? 0)
+      return tb - ta || (a.rel < b.rel ? -1 : a.rel > b.rel ? 1 : 0)
+    })
+    for (const child of kids) {
+      out.push(child)
+      if (child.kind === 'Folder') visit(child.rel)
+    }
+  }
+  visit('')
+  return out
+}
+

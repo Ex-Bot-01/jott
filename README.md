@@ -7,8 +7,10 @@ a small local model and answers hybrid keyword+semantic queries over stdio; Jott
 Windows first, Linux supported (it is where the code gets built). macOS: no `np` asset exists, so a source
 build only — out of scope for now.
 
-**Status:** M1 is built — vault, editor, and the `np` bridge — and waiting on its first run on a Windows
-machine by somebody other than whoever wrote it. Private repository; MIT and public later by choice.
+**Status:** Vault, 5-mode Markdown editor (Source, Styled, Live preview, Split, Reading), `np` hybrid/reranked search,
+backlinks and safe rename/move link rewriting, daily tasks (`Today`), local image drag-and-drop/paste + inline preview +
+explicit image/`#tag` search, AI chat with human-approved writes, and OKF v0.3 concept/bundle tools are built and tested.
+Private repository; MIT and public later by choice.
 
 | Read | For |
 |---|---|

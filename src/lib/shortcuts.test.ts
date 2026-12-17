@@ -25,11 +25,12 @@ describe('the keys the editor keeps', () => {
 })
 
 describe('the modified keys', () => {
-  it('binds the five the plan promised', () => {
+  it('binds the modified keys, separating in-note Ctrl+F from vault Ctrl+Shift+F', () => {
     expect(shortcutFor(key({ ctrlKey: true, key: 'n' }))).toBe('new-note')
     expect(shortcutFor(key({ ctrlKey: true, shiftKey: true, key: 'n' }))).toBe('new-folder')
     expect(shortcutFor(key({ ctrlKey: true, key: 'r' }))).toBe('rename')
-    expect(shortcutFor(key({ ctrlKey: true, key: 'f' }))).toBe('search')
+    expect(shortcutFor(key({ ctrlKey: true, key: 'f' }))).toBe('find')
+    expect(shortcutFor(key({ ctrlKey: true, shiftKey: true, key: 'F' }))).toBe('search')
     expect(shortcutFor(key({ ctrlKey: true, key: 's' }))).toBe('save')
   })
 
@@ -60,9 +61,11 @@ describe('the modified keys', () => {
     expect(shortcutFor(key({ ctrlKey: true, shiftKey: true, key: 'L' }))).toBeNull()
   })
 
-  it('no longer binds the daily note’s keys', () => {
+  it('binds Ctrl+Shift+T to Today and Alt+Left/Right to navigation history', () => {
     expect(shortcutFor(key({ ctrlKey: true, key: 't' }))).toBeNull()
-    expect(shortcutFor(key({ ctrlKey: true, shiftKey: true, key: 'T' }))).toBeNull()
+    expect(shortcutFor(key({ ctrlKey: true, shiftKey: true, key: 'T' }))).toBe('today')
+    expect(shortcutFor(key({ altKey: true, key: 'ArrowLeft' }))).toBe('nav-back')
+    expect(shortcutFor(key({ altKey: true, key: 'ArrowRight' }))).toBe('nav-forward')
   })
 
   it('does not read Ctrl+Shift+N as Ctrl+N', () => {
@@ -106,11 +109,12 @@ describe('the bare keys', () => {
 
   /** Escape is the key people reach for to make something go away, and several things can be "something". */
   describe('what Escape is for', () => {
-    it('dismisses the topmost thing first, and closes the note only when nothing covers it', () => {
+    it('dismisses the topmost overlay first, and never closes the open note', () => {
       expect(escapeAction({ paletteOpen: true, menuOpen: true, settingsOpen: false, aboutOpen: false, dialogOpen: false, drawerOpen: true, noteOpen: true, typing: true })).toBe('palette')
       expect(escapeAction({ menuOpen: true, settingsOpen: false, aboutOpen: false, dialogOpen: false, drawerOpen: true, noteOpen: true, typing: false })).toBe('menu')
+      expect(escapeAction({ menuOpen: false, settingsOpen: false, aboutOpen: false, dialogOpen: false, findOpen: true, drawerOpen: true, noteOpen: true, typing: false })).toBe('find')
       expect(escapeAction({ menuOpen: false, settingsOpen: false, aboutOpen: false, dialogOpen: false, drawerOpen: true, noteOpen: true, typing: false })).toBe('drawer')
-      expect(escapeAction({ menuOpen: false, settingsOpen: false, aboutOpen: false, dialogOpen: false, drawerOpen: false, noteOpen: true, typing: false })).toBe('note')
+      expect(escapeAction({ menuOpen: false, settingsOpen: false, aboutOpen: false, dialogOpen: false, drawerOpen: false, noteOpen: true, typing: false })).toBe('nothing')
     })
 
     it('does not close a note out from under someone who is typing', () => {
@@ -165,9 +169,9 @@ describe('Escape with the other overlays', () => {
     expect(escapeAction({ menuOpen: false, settingsOpen: false, aboutOpen: false, dialogOpen: true, drawerOpen: false, noteOpen: true, typing: false })).toBe('dialog')
   })
 
-  it('still takes one press per thing, topmost first', () => {
+  it('still takes one press per overlay, topmost first, leaving the open note untouched', () => {
     const order = [
-      'menu', 'settings', 'about', 'dialog', 'drawer', 'note',
+      'menu', 'settings', 'about', 'dialog', 'find', 'drawer',
     ] as const
     for (const [index, expected] of order.entries()) {
       const facts = {
@@ -175,7 +179,8 @@ describe('Escape with the other overlays', () => {
         settingsOpen: index === 1,
         aboutOpen: index === 2,
         dialogOpen: index === 3,
-        drawerOpen: index === 4,
+        findOpen: index === 4,
+        drawerOpen: index === 5,
         noteOpen: true,
         typing: false,
       }

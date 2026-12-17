@@ -29,16 +29,32 @@
   notesAwaitingIndex,
   notesEmbedded,
   planMoveInto,
+  sortTreeNodes,
   targetFolder,
   toolbarTarget,
 } from './lib/tree'
-  import type { TreeAction } from './lib/tree'
+  import type { TreeAction, TreeSort } from './lib/tree'
   import { bareKeyFor, escapeAction, isTypingTarget, shortcutFor } from './lib/shortcuts'
   import ChatPanel from './lib/ChatPanel.svelte'
+  import Today from './lib/Today.svelte'
+  import PinnedPane from './lib/PinnedPane.svelte'
+  import RelinkDialog from './lib/RelinkDialog.svelte'
   import OkfDialog from './lib/OkfDialog.svelte'
   import OkfBundleDialog from './lib/OkfBundleDialog.svelte'
   import OkfImportDialog from './lib/OkfImportDialog.svelte'
   import { copyPath, REVIEWER_KEY } from './lib/okf'
+  import { clearVaultImageCache, invalidateVaultImage, isRasterImageName } from './lib/vaultImages'
+  import {
+    canGoBack,
+    canGoForward,
+    EMPTY_NAV,
+    pushNav,
+    removeFromNav,
+    renameInNav,
+    stepNav,
+    type NavStack,
+    type OutlineHeading,
+  } from './lib/navHistory'
   import { EDITOR_DEFAULTS, loadEditorSettings, saveEditorSettings, toggleReading, type EditorSettings, type ViewMode } from './lib/editorMode'
   import { CHAT_DEFAULT, CHAT_WIDTH_KEY, clampChatWidth } from './lib/chat'
   import { searchIsCurrent } from './lib/searchState'
@@ -53,7 +69,7 @@
   import { downloading as modelsMoving, MODELS_INTRO_KEY, needsSwitchingOn, showModelsIntro } from './lib/models'
   import { serverConsentSentence } from './lib/embedServer'
   import { downloadSentence, initialWatch, readMarker, type WatchState } from './lib/downloadWatch'
-  import { openUrl } from '@tauri-apps/plugin-opener'
+  import { openUrl, revealItemInDir } from '@tauri-apps/plugin-opener'
   import { getCurrentWindow } from '@tauri-apps/api/window'
   import { isPermissionGranted, requestPermission, sendNotification } from '@tauri-apps/plugin-notification'
   import { notifyBody, shouldNotify, type Permission } from './lib/notify'
@@ -411,9 +427,35 @@
   let vaultMenuOpen = $state(false)
   let noteMenuOpen = $state(false)
   let okfMenuOpen = $state(false)
+  let outlineMenuOpen = $state(false)
   /** The OKF bundle and Import as OKF dialogs. */
   let okfBundleOpen = $state(false)
   let okfImportOpen = $state(false)
+  /** In-note Ctrl+F search bar, Editor ref, Today view, Back/Forward stack, Outline, Links, Relink, and Pinned pane. */
+  let findOpen = $state(false)
+  let editorRef = $state<Editor | undefined>()
+  let showToday = $state(false)
+  let todaySignal = $state(0)
+  let navStack = $state<NavStack>(EMPTY_NAV)
+  let noteHeadings = $state<OutlineHeading[]>([])
+  let noteLinks = $state<ipc.NoteLinksView | null>(null)
+  let vaultExtras = $state<ipc.VaultIndexExtras>({ images: [], tags: [] })
+  let imageSummary = $state<string | null>(null)
+  let pinnedRef = $state<{ rel: string; kind: 'Note' | 'Image'; linkedNotes: string[] } | null>(null)
+  let relinkPlan = $state<ipc.RelinkPlan | null>(null)
+  let relinkBusy = $state(false)
+  const SORT_KEY = 'jott.treeSort'
+  let treeSort = $state<TreeSort>(
+    typeof localStorage !== 'undefined' && localStorage.getItem(SORT_KEY) === 'modified' ? 'modified' : 'name',
+  )
+  function setTreeSort(next: TreeSort) {
+    treeSort = next
+    try {
+      localStorage.setItem(SORT_KEY, next)
+    } catch {
+      // No storage: lasts this run.
+    }
+  }
   /** Which section Settings shows first; `about` when it was opened as About. */
   let settingsSection = $state<string | null>(null)
   const SIDEBAR_KEY = 'jott.sidebarHidden'
@@ -459,14 +501,19 @@
       // No storage: the name lasts this run.
     }
   }
-  /** A link in the rendered note: another note opens here, a web or mail address opens outside. */
+  /** A link in the rendered note: another note or image opens here, a web or mail address opens outside. */
   function openLink(goal: { kind: 'note'; rel: string } | { kind: 'external'; url: string }) {
     if (goal.kind === 'external') {
       void openUrl(goal.url).catch(() => (notice = `Could not open ${goal.url}.`))
       return
     }
-    if ((listing?.nodes ?? []).some((n) => n.rel === goal.rel)) void openNote(goal.rel)
-    else notice = `There is no note at ${goal.rel} yet.`
+    const targetNode = (listing?.nodes ?? []).find((n) => n.rel === goal.rel || n.rel.toLowerCase() === goal.rel.toLowerCase())
+    if (targetNode) {
+      if (targetNode.kind === 'Image') openImageViewer(targetNode.rel)
+      else void openNote(targetNode.rel)
+    } else {
+      notice = `There is no note at ${goal.rel} yet.`
+    }
   }
   /** The chat beside the note (Ctrl+L): whether it is open and how wide, both remembered. */
   const CHAT_OPEN_KEY = 'jott.chatOpen'
@@ -536,7 +583,7 @@
    *  destination for the keyboard, not another thing to tab through on the way to a note. */
   let treeHost = $state<HTMLElement | undefined>()
 
-  const rows = $derived(flattenTree(listing?.nodes ?? [], openFolders))
+  const rows = $derived(flattenTree(sortTreeNodes(listing?.nodes ?? [], treeSort), openFolders))
   /** A folder is "open" only while its parent is; `flattenTree` handles the hiding, this holds the wish. */
   const vaultName = $derived(listing ? basename(listing.vault) : null)
   /** Whether what is selected belongs to note-processor rather than to the person. The row menu already refuses these
@@ -604,6 +651,16 @@
       selectedFolder = null
       note = null
       bufferVault = null
+      findOpen = false
+      showToday = false
+      navStack = EMPTY_NAV
+      noteHeadings = []
+      noteLinks = null
+      vaultExtras = { images: [], tags: [] }
+      imageSummary = null
+      pinnedRef = null
+      relinkPlan = null
+      clearVaultImageCache()
       // What np said about its model belongs to the folder that was asked about. Carrying `present: true` across into a
       // folder nobody has queried yet would light a green bead over a vault with no vectors at all.
       modelStatus = null
@@ -625,6 +682,102 @@
     void askReranker()
     void askEmbedding()
     void readEmbedServer()
+    void refreshVaultExtras()
+    if (selected !== null) void refreshNoteLinks(selected)
+  }
+
+  async function refreshVaultExtras() {
+    const vault = listing?.vault ?? null
+    if (!vault) return
+    try {
+      const extras = await ipc.vaultIndexExtras()
+      if ((listing?.vault ?? null) === vault) vaultExtras = extras
+    } catch {
+      // Optional command on test stubs.
+    }
+  }
+
+  async function refreshNoteLinks(rel: string | null) {
+    const vault = listing?.vault ?? null
+    if (!vault) return
+    try {
+      const view = await ipc.listLinks(rel)
+      if ((listing?.vault ?? null) === vault && selected === rel) noteLinks = view
+    } catch {
+      // Optional command on test stubs.
+    }
+  }
+
+  function openImageViewer(rel: string, knownLinked?: string[]) {
+    const linkedNotes = knownLinked ?? vaultExtras.images.find((i) => i.rel === rel)?.linkedNotes ?? []
+    pinnedRef = { rel, kind: 'Image', linkedNotes }
+    paletteOpen = false
+  }
+
+  function togglePinNote(rel: string) {
+    if (pinnedRef?.kind === 'Note' && pinnedRef.rel === rel) {
+      pinnedRef = null
+    } else {
+      pinnedRef = { rel, kind: 'Note', linkedNotes: [] }
+    }
+  }
+
+  function openTodayView() {
+    if (!listing) return
+    showToday = true
+    paletteOpen = false
+  }
+
+  function finishDayWithAi(day: string) {
+    setChatOpen(true)
+    notice = `Ask the chat to summarise ${day} and review open tasks before tomorrow.`
+  }
+
+  async function revealEntry(rel: string | null) {
+    if (!listing) return
+    try {
+      const abs = await ipc.resolveEntryPath(rel)
+      await revealItemInDir(abs)
+    } catch {
+      // Fallback path join if `resolve_entry_path` is unstubbed in a test environment.
+      const sep = listing.vault.includes('\\') ? '\\' : '/'
+      const fallback = rel ? `${listing.vault.replace(/[\\/]+$/, '')}${sep}${rel.replace(/\//g, sep)}` : listing.vault
+      try {
+        await revealItemInDir(fallback)
+      } catch (e) {
+        notice = errorText(e)
+      }
+    }
+  }
+
+  async function navigateHistory(delta: -1 | 1) {
+    const stepped = stepNav(navStack, delta)
+    if (!stepped.rel) return
+    navStack = stepped.stack
+    await openNote(stepped.rel, '', false)
+  }
+
+  async function applyRelinkEdits(edits: ipc.LinkRewrite[]) {
+    if (edits.length === 0) return
+    relinkBusy = true
+    try {
+      const touched = await ipc.applyRelink(edits)
+      if (selected && touched.includes(selected)) {
+        const fresh = await call(() => ipc.readNote(selected!))
+        if (fresh) {
+          note = fresh
+          external = { text: fresh.text, token: ++externalToken }
+          keptRel = null
+        }
+      }
+      notice = `Updated links in ${touched.length} ${touched.length === 1 ? 'note' : 'notes'}.`
+      await refresh()
+      if (selected) void refreshNoteLinks(selected)
+    } catch (e) {
+      problem = errorText(e)
+    } finally {
+      relinkBusy = false
+    }
   }
 
   async function openRecent(folder: string) {
@@ -665,6 +818,7 @@
     listing = next
     void askOffer()
     void askModel()
+    void refreshVaultExtras()
   }
 
   /** Once per opened folder: is the model configured, and are its bytes on this disk? Unlike the offer, this is asked
@@ -941,23 +1095,27 @@
     await refresh()
   }
 
-  async function openNote(rel: string, fromQuery = '') {
+  async function openNote(rel: string, fromQuery = '', recordNav = true) {
+    const targetNode = listing?.nodes.find((n) => n.rel === rel)
+    if (targetNode?.kind === 'Image' || (!targetNode && isRasterImageName(rel))) {
+      openImageViewer(rel)
+      return
+    }
     const content = await call(() => ipc.readNote(rel))
     if (!content) return
+    showToday = false
     note = content
     selected = rel
+    if (recordNav) navStack = pushNav(navStack, rel)
     remember(rel)
     paletteOpen = false
-    // One place decides this. The tree row click was a second writer and could not cover the paths that do not go
-    // through it — opening a hit from the search results kept a folder as the destination while a note from anywhere
-    // was on screen, which is exactly the tooltip-versus-button disagreement.
     selectedFolder = null
     bufferVault = listing?.vault ?? null
-    // The announcement did its job once the person moved on to working again (§4: say it, then get out of the way).
     modelReady = null
-    // The marks follow the hit that was clicked. Clicking a row in the tree clears them, even though the
-    // search box still holds what was typed — those are different notes with different reasons to be open.
     hitQuery = fromQuery
+    noteHeadings = []
+    noteLinks = null
+    void refreshNoteLinks(rel)
   }
 
 
@@ -1051,15 +1209,20 @@
         return
       }
       if (shortcut === 'close-drawer') {
-        // One press, one thing dismissed, topmost first — the order lives in `escapeAction`, where it is tested.
-        // Closing a note while a menu still covers the vault reads as throwing work away to hide an overlay.
         const step = escapeAction({
           paletteOpen,
-          menuOpen: menu !== null || statusOpen || vaultMenuOpen || noteMenuOpen || okfMenuOpen,
+          menuOpen: menu !== null || statusOpen || vaultMenuOpen || noteMenuOpen || okfMenuOpen || outlineMenuOpen,
           settingsOpen: showSettings,
           aboutOpen: false,
-          // Both kinds of asking count: a rename dialog and the trash confirmation are dismissed the same way.
-          dialogOpen: dialog !== null || confirmDelete !== null || showVersions || okfFor !== null || okfBundleOpen || okfImportOpen,
+          dialogOpen:
+            dialog !== null ||
+            confirmDelete !== null ||
+            relinkPlan !== null ||
+            showVersions ||
+            okfFor !== null ||
+            okfBundleOpen ||
+            okfImportOpen,
+          findOpen,
           drawerOpen: showDiagnostics,
           noteOpen: selected !== null,
           typing: isTypingTarget(event.target),
@@ -1071,20 +1234,41 @@
           vaultMenuOpen = false
           noteMenuOpen = false
           okfMenuOpen = false
-        }
-        else if (step === 'settings') showSettings = false
+          outlineMenuOpen = false
+        } else if (step === 'settings') showSettings = false
         else if (step === 'dialog') {
-          // The dialog's own refusal, not the note's: cancelling "Move to…" must leave what was open behind it open.
           dialog = null
           confirmDelete = null
           dialogSaid = null
+          relinkPlan = null
           showVersions = false
-          // The OKF dialogs answer Escape themselves: a review holds edits that a stray key must not throw away.
-        } else if (step === 'drawer') showDiagnostics = false
-        else if (step === 'note') closeNote()
+        } else if (step === 'find') {
+          findOpen = false
+        } else if (step === 'drawer') {
+          showDiagnostics = false
+        } else if (hitQuery !== '') {
+          hitQuery = ''
+        }
         return
       }
       event.preventDefault()
+      if (shortcut === 'nav-back') {
+        await navigateHistory(-1)
+        return
+      }
+      if (shortcut === 'nav-forward') {
+        await navigateHistory(1)
+        return
+      }
+      if (shortcut === 'today') {
+        if (listing !== null) openTodayView()
+        return
+      }
+      if (shortcut === 'find') {
+        if (selected !== null && !showToday) editorRef?.openFind()
+        else openPalette()
+        return
+      }
       if (shortcut === 'settings') {
         // Ctrl+comma, the key every desktop app already uses for this. The panel is where the search choices live, and
         // a person looking for them should not have to find the checkbox beside the search box first.
@@ -1185,6 +1369,18 @@
         return
       case 'new-folder':
         createInToolbar('folder')
+        return
+      case 'today':
+        openTodayView()
+        return
+      case 'find':
+        if (selected !== null) editorRef?.openFind()
+        return
+      case 'pin':
+        if (selected !== null) togglePinNote(selected)
+        return
+      case 'reveal':
+        void revealEntry(selected)
         return
       case 'rename':
       case 'move':
@@ -1304,10 +1500,14 @@
    *
    *  One function because the button and Escape must not be able to disagree about what "close" means. */
   function closeNote() {
-    if (selected === null) return
+    if (selected === null && !showToday) return
+    showToday = false
+    findOpen = false
     selected = null
     selectedFolder = null
     note = null
+    noteHeadings = []
+    noteLinks = null
     // The marks came from a search hit; with no note open there is nothing for them to be on.
     hitQuery = ''
     // Focus goes back where the next intention is most likely to come from, rather than to nothing at all — which is
@@ -1707,14 +1907,26 @@
   }
 
   async function moveEntry(from: string, to: string) {
+    const planned = await ipc.previewRelink(from, to).catch(() => null)
     const moved = await call(() => ipc.moveEntry(from, to))
-    // A failed move leaves the dialog up. Closing it would say "done" about something that did not happen, and the
-    // note is still where it was — `problem` already carries the sentence about why.
     if (moved === null) return
     dialog = null
+    invalidateVaultImage(from)
     rememberMove(from, to)
+    navStack = renameInNav(navStack, from, to)
+    if (pinnedRef?.rel === from) pinnedRef = { ...pinnedRef, rel: to }
     await refresh()
-    if (selected === from) selected = to
+    if (selected === from) {
+      selected = to
+      void refreshNoteLinks(to)
+    }
+    if (planned && planned.edits.length > 0) relinkPlan = planned
+  }
+
+  function moveIntoFolderFromTree(fromRel: string, destFolder: string) {
+    const prefix = destFolder ? (destFolder.endsWith('/') ? destFolder : `${destFolder}/`) : ''
+    const target = moveTo(fromRel, prefix)
+    if (target !== fromRel) void moveEntry(fromRel, target)
   }
 
   /** Move this note into a folder, making the folder first when somebody named one that is not there yet.
@@ -1728,6 +1940,7 @@
       dialogSaid = plan.sentence
       return
     }
+    const relink = await ipc.previewRelink(rel, plan.to).catch(() => null)
     let created: string | null = null
     if (plan.kind === 'create-then-move') {
       const made = await call(() => ipc.createFolder(plan.folder.replace(/\/$/, '')))
@@ -1736,9 +1949,6 @@
     }
     const moved = await call(() => ipc.moveEntry(rel, plan.to))
     if (moved === null) {
-      // Two commands, and the first one worked. np's refusal lands in the status line wherever it goes, but a folder
-      // now exists in their vault that nobody asked for on its own — so the dialog says what it did before it says
-      // what went wrong, rather than leaving an unexplained directory behind.
       if (created !== null) {
         dialogSaid = `Created ${created.replace(/\/$/, '')}, but the move was refused. The empty folder is still there.`
       }
@@ -1746,9 +1956,16 @@
     }
     dialog = null
     dialogSaid = null
+    invalidateVaultImage(rel)
     rememberMove(rel, plan.to)
+    navStack = renameInNav(navStack, rel, plan.to)
+    if (pinnedRef?.rel === rel) pinnedRef = { ...pinnedRef, rel: plan.to }
     await refresh()
-    if (selected === rel) selected = plan.to
+    if (selected === rel) {
+      selected = plan.to
+      void refreshNoteLinks(plan.to)
+    }
+    if (relink && relink.edits.length > 0) relinkPlan = relink
   }
 
   /** Make the note the person asked for, under the name that will actually be a note. */
@@ -1799,17 +2016,21 @@
       dialog = null
       return
     }
+    const planned = await ipc.previewRelink(from, to).catch(() => null)
     const outcome = await call(() => ipc.renameEntry(from, to))
-    // A refused rename — the name is taken, the target exists — keeps the dialog and the typed name. Closing it would
-    // say "done" about something that did not happen, and the person would start over from nothing.
     if (!outcome) return
     dialog = null
+    invalidateVaultImage(from)
     notice = outcome.incomingLinks.length
       ? `renamed · ${outcome.incomingLinks.length} note${outcome.incomingLinks.length === 1 ? '' : 's'} still refer${outcome.incomingLinks.length === 1 ? 's' : ''} to the old name`
       : 'renamed'
     rememberMove(from, to)
+    navStack = renameInNav(navStack, from, to)
+    if (pinnedRef?.rel === from) pinnedRef = { ...pinnedRef, rel: to }
     selected = to
     await refresh()
+    void refreshNoteLinks(to)
+    if (planned && planned.edits.length > 0) relinkPlan = planned
   }
 
   async function deleteEntry(rel: string) {
@@ -1817,9 +2038,14 @@
     confirmDelete = null
     if (said) {
       notice = said
+      invalidateVaultImage(rel)
+      navStack = removeFromNav(navStack, rel)
+      if (pinnedRef?.rel === rel) pinnedRef = null
       if (selected === rel) {
         selected = null
         note = null
+        noteHeadings = []
+        noteLinks = null
       }
       await refresh()
     }
@@ -1911,16 +2137,26 @@
       if ('embedded' in event) {
         // Vectors were written, so whatever asked about a download has been answered one way or another.
         consent = null
+        const rep = event.embedded
+        if (rep.images_seen > 0) {
+          if (rep.images_embedded > 0 && rep.images_refused === 0) {
+            imageSummary = `${rep.images_embedded} ${rep.images_embedded === 1 ? 'image' : 'images'} embedded separately for meaning search.`
+          } else if (rep.images_refused > 0) {
+            imageSummary = `${rep.images_embedded > 0 ? `${rep.images_embedded} embedded; ` : ''}${rep.images_refused} ${rep.images_refused === 1 ? 'image' : 'images'} skipped during embedding (note text is embedded; images remain searchable by name and caption).`
+          }
+        }
         const fetched = event.embedded.fetched
         if (fetched) {
           modelReady = fetched
           lastRefusal = null
           void announceModelReady(fetched)
         } else {
-          // A pass that downloaded nothing supersedes the announcement: it is about a finished download, not a
-          // permanent property of the vault.
           modelReady = null
         }
+      }
+      if ('indexed' in event) {
+        todaySignal += 1
+        if (selected !== null) void refreshNoteLinks(selected)
       }
       if ('working' in event && event.working.phase === 'fetching') {
         // np says bytes are arriving, which means its fetch marker exists — and that marker is what the strip reads.
@@ -1974,7 +2210,7 @@
       {recents}
       {rows}
       open={openFolders}
-      {selected}
+      selected={showToday ? null : selected}
       {selectedFolder}
       destinationLabel={destination.label}
       item={statusItem({
@@ -1985,6 +2221,11 @@
         needs: need?.word ?? null,
       })}
       {status}
+      todayActive={showToday}
+      ontoday={listing !== null ? openTodayView : null}
+      sortOrder={treeSort}
+      onsortchange={setTreeSort}
+      onmoveinto={moveIntoFolderFromTree}
       bind:treeHost
       bind:vaultMenu={vaultMenuOpen}
       ontoggle={toggleFolder}
@@ -2046,7 +2287,7 @@
       <div class="edge" aria-hidden="true"></div>
     {/if}
     <TopBar
-      rel={selected}
+      rel={showToday ? null : selected}
       readonly={(note?.readonly ?? false) || selectedIsGenerated}
       saveWord={saveWord(editorPhase)}
       savePhase={editorPhase}
@@ -2060,72 +2301,115 @@
       onclose={closeNote}
       {chatOpen}
       onchat={() => setChatOpen(!chatOpen)}
-      stamp={selectedRow && selectedRow.kind === 'Note' ? { tone: selectedRow.tone, title: selectedRow.title } : null}
-      onokf={selected !== null && !selectedIsGenerated && !(note?.readonly ?? false) ? () => (okfFor = selected) : null}
-      onmakeokf={selected !== null && !selectedIsGenerated && !(note?.readonly ?? false) ? () => (makingOkf = true) : null}
+      stamp={!showToday && selectedRow && selectedRow.kind === 'Note' ? { tone: selectedRow.tone, title: selectedRow.title } : null}
+      onokf={!showToday && selected !== null && !selectedIsGenerated && !(note?.readonly ?? false) ? () => (okfFor = selected) : null}
+      onmakeokf={!showToday && selected !== null && !selectedIsGenerated && !(note?.readonly ?? false) ? () => (makingOkf = true) : null}
       onokfimport={listing !== null ? () => (okfImportOpen = true) : null}
       onokfbundle={listing !== null ? () => (okfBundleOpen = true) : null}
-      mode={editorSettings.mode}
+      mode={showToday ? null : editorSettings.mode}
       onmode={(mode) => setEditorSettings({ mode })}
+      canBack={canGoBack(navStack)}
+      canForward={canGoForward(navStack)}
+      onback={() => void navigateHistory(-1)}
+      onforward={() => void navigateHistory(1)}
+      headings={showToday ? [] : noteHeadings}
+      onjumpheading={(line) => editorRef?.jumpToLine(line)}
+      pinnedActive={selected !== null && pinnedRef?.kind === 'Note' && pinnedRef.rel === selected}
+      onpin={!showToday && selected !== null ? () => togglePinNote(selected!) : null}
+      onfind={!showToday && selected !== null ? () => editorRef?.openFind() : null}
+      onreveal={selected !== null ? () => void revealEntry(selected) : null}
       bind:menuOpen={noteMenuOpen}
       bind:okfOpen={okfMenuOpen}
+      bind:outlineOpen={outlineMenuOpen}
     />
 
-    {#if selected === null}
-      <EmptyState
-        vaultOpen={listing !== null}
-        recent={recentShown}
-        {npMissing}
-        onopen={(rel) => void openNote(rel)}
-        onopenfolder={() => void pickFolder()}
-      />
-    {:else}
-      <Editor
-        saveSignal={saveSignal}
-        highlight={hitQuery}
-        highlightPrefix={prefixOn}
-        readonly={note?.readonly ?? false}
-        notes={listing?.nodes ?? []}
-        openFolder={() => void pickFolder()}
-        rel={selected}
-        {note}
-        {external}
-        kept={keptRel === selected}
-        onphase={reportPhase}
-        onsave={saveThroughCommand}
-        onmirror={(rel, text) => {
-          // A flush from a folder that is no longer on screen is dropped: the mirror is stored per folder, and this is
-          // the one write path that can still fire after `open_vault` has moved core to another session.
-          if (!bufferStillInPlace()) return
-          void ipc.mirrorBuffer(rel, text)
-        }}
-        onusemirror={useMirror}
-        ondiscardmirror={discardMirror}
-        onreload={() => {
-          if (!selected) return
-          const rel = selected
-          void (async () => {
-            const fresh = await call(() => ipc.readNote(rel))
-            if (!fresh) return
-            note = fresh
-            external = { text: fresh.text, token: ++externalToken }
-            keptRel = null
-          })()
-        }}
-        onkeep={() => (keptRel = selected)}
-        mode={editorSettings.mode}
-        toolbar={editorSettings.toolbar}
-        lineNumbersOn={editorSettings.lineNumbers}
-        split={editorSettings.split}
-        onsplit={(share) => setEditorSettings({ split: share })}
-        {makingOkf}
-        onmakingdone={() => (makingOkf = false)}
-        {reviewer}
-        onreviewer={setReviewer}
-        onopenlink={openLink}
-        onerror={(message) => (notice = message)}
-      />
-    {/if}
+    <div class="workspace-body" class:has-pinned={pinnedRef !== null}>
+      <div class="primary-pane">
+        {#if showToday && listing !== null}
+          <Today
+            vault={listing.vault}
+            refreshSignal={todaySignal}
+            onopen={(rel) => void openNote(rel)}
+            onchanged={() => void refresh()}
+            onfinishday={finishDayWithAi}
+          />
+        {:else if selected === null}
+          <EmptyState
+            vaultOpen={listing !== null}
+            recent={recentShown}
+            {npMissing}
+            onopen={(rel) => void openNote(rel)}
+            onopenfolder={() => void pickFolder()}
+            ontoday={listing !== null ? openTodayView : null}
+          />
+        {:else}
+          <Editor
+            bind:this={editorRef}
+            bind:findOpen
+            saveSignal={saveSignal}
+            highlight={hitQuery}
+            highlightPrefix={prefixOn}
+            readonly={note?.readonly ?? false}
+            notes={listing?.nodes ?? []}
+            openFolder={() => void pickFolder()}
+            rel={selected}
+            {note}
+            {external}
+            kept={keptRel === selected}
+            onphase={reportPhase}
+            onsave={saveThroughCommand}
+            onmirror={(rel, text) => {
+              if (!bufferStillInPlace()) return
+              void ipc.mirrorBuffer(rel, text)
+            }}
+            onusemirror={useMirror}
+            ondiscardmirror={discardMirror}
+            onreload={() => {
+              if (!selected) return
+              const rel = selected
+              void (async () => {
+                const fresh = await call(() => ipc.readNote(rel))
+                if (!fresh) return
+                note = fresh
+                external = { text: fresh.text, token: ++externalToken }
+                keptRel = null
+              })()
+            }}
+            onkeep={() => (keptRel = selected)}
+            mode={editorSettings.mode}
+            toolbar={editorSettings.toolbar}
+            lineNumbersOn={editorSettings.lineNumbers}
+            split={editorSettings.split}
+            onsplit={(share) => setEditorSettings({ split: share })}
+            {makingOkf}
+            onmakingdone={() => (makingOkf = false)}
+            {reviewer}
+            onreviewer={setReviewer}
+            onopenlink={openLink}
+            onerror={(message) => (notice = message)}
+            links={noteLinks}
+            onopenbacklink={(src, hl) => void openNote(src, hl ?? '')}
+            onimageadded={() => void refresh()}
+            onheadings={(list) => (noteHeadings = list)}
+          />
+        {/if}
+      </div>
+
+      {#if pinnedRef !== null}
+        <PinnedPane
+          rel={pinnedRef.rel}
+          kind={pinnedRef.kind}
+          linkedNotes={pinnedRef.linkedNotes}
+          nodes={listing?.nodes ?? []}
+          canInsert={!showToday && selected !== null && !selectedIsGenerated && !(note?.readonly ?? false)}
+          onopen={(rel) => void openNote(rel)}
+          onopenlink={openLink}
+          oninsertimage={(imgRel) => editorRef?.insertVaultImage(imgRel)}
+          onreveal={(rel) => void revealEntry(rel)}
+          onclose={() => (pinnedRef = null)}
+        />
+      {/if}
+    </div>
   </section>
 
   <!-- The drawer spans every column in the last row, under everything that reads and writes. -->
@@ -2150,6 +2434,8 @@
     vaultOpen={listing !== null}
     {need}
     onneed={answerNeed}
+    {imageSummary}
+    unresolvedCount={noteLinks?.unresolved.length ?? 0}
     onindex={() => {
       statusOpen = false
       void indexNow()
@@ -2320,6 +2606,15 @@
     ontrash={(rel) => void deleteEntry(rel)}
   />
 
+  {#if relinkPlan !== null}
+    <RelinkDialog
+      plan={relinkPlan}
+      busy={relinkBusy}
+      onapply={applyRelinkEdits}
+      onclose={() => (relinkPlan = null)}
+    />
+  {/if}
+
   {#if paletteOpen}
     <Palette
       bind:query={searchQuery}
@@ -2336,8 +2631,12 @@
       {rerankedResults}
       {retrievalResults}
       {ownOrder}
+      imageCatalog={vaultExtras.images}
+      tagCatalog={vaultExtras.tags}
       oninput={onQueryInput}
       onopen={(rel, fromQuery) => void openNote(rel, fromQuery)}
+      onopenimage={(rel, linked) => openImageViewer(rel, linked)}
+      onpin={(rel) => togglePinNote(rel)}
       onrun={runCommand}
       onwiden={widenThisSearch}
       ontoggleorder={toggleOwnOrder}
@@ -2545,6 +2844,27 @@
     background: var(--paper);
   }
   .middle > :global(.editor) {
+    flex: 1;
+    min-height: 0;
+  }
+  .workspace-body {
+    flex: 1;
+    min-height: 0;
+    min-width: 0;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .workspace-body.has-pinned {
+    grid-template-columns: minmax(0, 1fr) minmax(260px, 38%);
+  }
+  .primary-pane {
+    min-height: 0;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+  .primary-pane > :global(.editor) {
     flex: 1;
     min-height: 0;
   }

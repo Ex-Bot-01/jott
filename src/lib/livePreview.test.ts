@@ -36,4 +36,9 @@ describe('live preview', () => {
   it('draws no box inside a code block, where a click would rewrite the code', () => {
     expect(shown('x\n\n```md\n- [ ] example\n```\n', 0)).toBe('x\n\n```md\n- [ ] example\n```\n')
   })
+
+  it('hides wikilink brackets and carried-over task anchors off the caret line', () => {
+    expect(shown('x\n\nSee [[field/log|the field log]] and [[inbox]].\n', 0)).toBe('x\n\nSee the field log and inbox.\n')
+    expect(shown('x\n\n- [ ] Send offer ^t-7f3a\n', 0)).toBe('x\n\n- ☐ Send offer\n')
+  })
 })

@@ -170,4 +170,25 @@ measured there.
     marked, new version right and editable; Accept needs a confirmation and the person's reviewer id, and only then adds
     `verified: { by: "human:<id>" }`. The model can never write `verified`, and the id is never inferred from the
     computer (the skill's rule 4).
-25. **Every note shows whether it is embedded**, with a marker beside its name.
+25. **Every note shows whether it is embedded**, with a marker beside its name (subtly muted on embedded rows until
+    hover/selection so a fully embedded vault stays visually calm).
+
+## Decisions said (usability, connected notes, and vault images — 2026-12-17)
+
+26. **Navigation and keyboard ergonomics**: `Ctrl+F` searches inside the open note (`FindBar`), while `Ctrl+P` /
+    `Ctrl+Shift+F` searches the vault. `Escape` dismisses overlays one at a time and never closes the open note (`Ctrl+W`
+    closes it). `Alt+Left` / `Alt+Right` (and top-bar arrows) step Back and Forward across visited notes; headings appear
+    in an Outline menu; a note or image can be pinned side-by-side (`PinnedPane`); `Ctrl+Click` follows links in the
+    editor.
+27. **Links, rename/move rewriting, and Today**: `np`'s `links.list` (with local fallback before scan) powers a
+    collapsible Backlinks & unresolved-links footer on the open note. Renaming or moving a note/folder (including via
+    sidebar drag-and-drop) offers **Update all** for unambiguous relative and wikilinks and **Review one by one** for
+    ambiguous bare basenames. **Today** (`Ctrl+Shift+T` / sidebar button) opens the daily task loop on demand without
+    auto-creating files on cold folder open, and hides `^t-…` anchors in Live preview and Reading views.
+28. **Vault images (`assets/`), inline preview, and explicit image search**: Dragging and dropping or pasting raster
+    images (`PNG`, `JPEG`, `GIF`, `WebP`) saves deduplicated files under `assets/` at the vault root (while in-vault
+    images dragged from the tree link in place) and renders verified `PathGuard` `blob:` previews inline in Split,
+    Reading, and Live preview (`img-src 'self' blob:`, keeping remote `http(s)` images blocked). `np` stayed untouched:
+    when vision is available it embeds images separately (`kind: "image"`), and when vision is unavailable it skips
+    images cleanly while embedding note text; `Ctrl+P` adds explicit **All / Notes / Images / #Tags** scopes.
+

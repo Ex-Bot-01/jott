@@ -1,5 +1,17 @@
 import { describe, expect, it } from 'vitest'
-import { commandList, displayName, filterCommands, folderOf, matchNames, parseQuery, stepSelection, type CommandFacts } from './palette'
+import {
+  commandList,
+  displayName,
+  filterCommands,
+  folderOf,
+  matchImages,
+  matchNames,
+  matchTags,
+  parseQuery,
+  parseSearchPrefix,
+  stepSelection,
+  type CommandFacts,
+} from './palette'
 import type { NodeEntry } from './ipc'
 
 const node = (rel: string, mtimeMs = 0, kind: NodeEntry['kind'] = 'Note'): NodeEntry =>
@@ -119,5 +131,37 @@ describe('stepSelection', () => {
     expect(stepSelection(2, 1, 3)).toBe(0)
     expect(stepSelection(1, 1, 3)).toBe(2)
     expect(stepSelection(4, 1, 0)).toBe(0)
+  })
+})
+
+describe('explicit image and #tag search helpers', () => {
+  it('recognises image: and #tag prefixes without breaking normal queries', () => {
+    expect(parseSearchPrefix('image: kestrel')).toEqual({ impliedScope: 'images', cleanQuery: 'kestrel' })
+    expect(parseSearchPrefix('#birds')).toEqual({ impliedScope: 'tags', cleanQuery: 'birds' })
+    expect(parseSearchPrefix('normal query')).toEqual({ impliedScope: null, cleanQuery: 'normal query' })
+  })
+
+  it('matches images by filename, folder, or markdown alt caption', () => {
+    const catalog = [
+      {
+        rel: 'assets/photo-01.png',
+        name: 'photo-01.png',
+        size: 100,
+        mtimeMs: 5,
+        altTexts: ['Kestrel perched on gatepost'],
+        linkedNotes: ['field-log/sightings.md'],
+      },
+    ]
+    expect(matchImages(catalog, [], 'gatepost').map((i) => i.rel)).toEqual(['assets/photo-01.png'])
+    expect(matchImages(catalog, [], 'photo').map((i) => i.rel)).toEqual(['assets/photo-01.png'])
+    expect(matchImages(catalog, [], 'missing')).toEqual([])
+  })
+
+  it('ranks tags that start with the query ahead of substring matches', () => {
+    const tags = [
+      { tag: 'work-birds', count: 5, notes: ['a.md'] },
+      { tag: 'birds', count: 2, notes: ['b.md'] },
+    ]
+    expect(matchTags(tags, '#bird').map((t) => t.tag)).toEqual(['birds', 'work-birds'])
   })
 })

@@ -10,17 +10,27 @@
     npMissing,
     onopen,
     onopenfolder,
+    ontoday = null,
   }: {
     vaultOpen: boolean
     recent: { rel: string; when: string }[]
     npMissing: { message: string; installHint: string } | null
     onopen: (rel: string) => void
     onopenfolder: () => void
+    ontoday?: (() => void) | null
   } = $props()
 </script>
 
 {#if vaultOpen}
   <div class="empty" data-testid="empty-state">
+    {#if ontoday}
+      <div class="today-cta">
+        <button type="button" class="today-btn" data-testid="empty-open-today" onclick={ontoday}>
+          <span>Today’s tasks &amp; daily note</span>
+          <kbd>Ctrl Shift T</kbd>
+        </button>
+      </div>
+    {/if}
     {#if recent.length > 0}
       <h2>Recent</h2>
       <ul data-testid="recent-notes">
@@ -121,5 +131,25 @@
     display: inline-flex;
     gap: 6px;
     align-items: center;
+  }
+  .today-cta {
+    margin: 0 0 22px;
+  }
+  .today-btn {
+    width: 100%;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 9px 12px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: var(--side);
+    color: var(--ink);
+    font-weight: 500;
+    cursor: pointer;
+  }
+  .today-btn:hover {
+    background: var(--hover);
+    border-color: var(--line-strong);
   }
 </style>
