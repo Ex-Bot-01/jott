@@ -1,29 +1,22 @@
-# Jott 0.5.0 — five editor views, inline vault images & image search, backlinks & safe relinking, Today, and OKF bundles
+# Jott 0.6.0 — OKF bundle filing, subfolder clustering, and archived originals
 
-Jott 0.5.0 upgrades everyday writing, connected-note navigation, image workflows, and structured knowledge curation on top of `np 0.10.0`.
+Jott 0.6.0 connects fast note-taking with structured OKF v0.3 knowledge bases: converted notes can now be routed directly into topic subfolders of an OKF bundle, merged into existing concepts, and archived with full provenance while keeping search and backlinks clean.
 
 ## What you'll see
 
-### Vault images: drag & drop, inline preview, and explicit image search
+### Convert & file directly into OKF bundle subfolders
 
-- **Drag-and-drop and clipboard paste (`Ctrl+V`)**: drop `PNG`, `JPEG`, `GIF` or `WebP` images from Explorer or paste screenshots directly into a note. External images are byte-signature-checked, deduplicated by SHA-256 into `assets/` at the vault root, and inserted as relative Markdown links (`![alt](assets/…)`). Dragging an existing image or note from the sidebar tree links it in place without duplicating it.
-- **Inline image rendering in Split, Reading, and Live preview**: vault-local raster images render inline via `PathGuard`-checked `blob:` URLs (`img-src 'self' blob:`), keeping remote `http(s)` URLs and inline SVGs blocked.
-- **Explicit Images & `#Tags` search in `Ctrl+P`**: filter search by **All | Notes | Images | #Tags** (or prefix with `image:` / `#tag`). Image search matches filenames, folders, and `![alt]` captions immediately and combines with `np`'s per-image semantic vectors (`kind: "image"`) when vision embeddings are available, with live thumbnails and a side-by-side image viewer.
-- **Graceful image skipping during text-only embedding**: when the active embedding model or server does not embed images, `np` embeds the note's text normally and skips the images without failing the note; the status popover reports the skipped count calmly.
+- **Bundle-aware routing (`Restructure with AI…`)**: when converting the open note, Jott passes existing bundle subfolders, OKF `type` values, concept summaries, and top `np` hybrid/semantic neighbours to your configured chat model so it suggests a clean destination subfolder path (such as `meetings/call-with-anna.md` or `projects/data-platform.md`) inside your bundle (`knowledge/` by default, initialised automatically with `index.md` and `log.md` if needed).
+- **Destination bar & safe concept merging**: the review dialog shows an editable **Bundle** and **Path in bundle** bar above **Accept & file into `<bundle>/`** (alongside **Replace in place** and **Accept as a copy**). When a conversion targets an existing concept in the bundle, Jott highlights the merge, asks for explicit confirmation before overwriting, and preserves prior `verified` events as pre-change history per OKF v0.3 §5.3.
+- **Automatic sub-index and `log.md` updates**: filing or merging updates `<bundle>/log.md` and regenerates managed `index.md` catalogues across nested topic folders.
 
-### Connected notes: Backlinks & safe Rename / Move link rewriting
+### Batch loose-note clustering (`Cluster notes into bundle…`)
 
-- **Backlinks & unresolved links (`links.list`)**: a collapsible footer on the open note lists incoming backlinks with line context and any unresolved/broken links in the note, backed by `np`'s `links.list` (with a live local fallback before first scan).
-- **Safe link rewriting on Rename and Move**: renaming or moving a note or folder (via menu or sidebar drag-and-drop) previews incoming and outgoing relative/wikilink updates while preserving CRLF/LF. Choose **Update all** for unambiguous links or **Review one by one** — ambiguous bare basenames are never guessed automatically.
+- **Cluster multiple jottings at once**: open **OKF → Cluster notes into bundle…** (or run it from `Ctrl+P` commands) to group loose Markdown notes outside bundles into coherent topic subfolders and shared concepts with `[^source_id]` footnotes and token/number grounding checks.
+- **Daily task protection**: today's active `daily/YYYY-MM-DD.md` task sheet stays unticked by default so live checklists are not archived mid-day unless explicitly selected, and notes not cited by any accepted concept are left untouched.
 
-### Editor views, navigation & Daily Loop (`Today`)
+### OKF-native raw source archiving & automatic link rewriting
 
-- **Five views of one buffer**: **Source**, **Styled**, **Live preview** (default, hiding Markdown markers, `[[wikilink]]` brackets, and `^t-…` task anchors off the active line), **Split** (with two-way scroll sync), and **Reading** (`Ctrl+Shift+E`), plus a hideable formatting toolbar.
-- **In-note Find (`Ctrl+F`) & safe `Escape`**: `Ctrl+F` opens an in-note search bar with match counts and `Enter`/`Shift+Enter` stepping (`Ctrl+P` / `Ctrl+Shift+F` searches the vault). Pressing `Escape` dismisses overlays one at a time and never closes your open note (`Ctrl+W` closes it).
-- **Back/Forward, Outline, `Ctrl+Click` & Pinned Reference**: step through visited notes with `Alt+Left` / `Alt+Right` (or top-bar arrows), jump to headings from the **Outline** menu, follow links in the editor with `Ctrl+Click`, and pin a reference note or image side-by-side.
-- **Today (`Ctrl+Shift+T`) & tree management**: open **Today** from the sidebar, empty state, or `Ctrl+Shift+T` for carried-over daily tasks and *Finish day with AI…*, sort the sidebar tree by **Name** or **Last modified**, drag items into folders, and reveal files in Explorer (*Show in folder*).
-
-### OKF v0.3 panel, bundles & local document import
-
-- **OKF fields panel**: view and edit OKF frontmatter (`type`, `title`, `description`, `tags`, `status`, `resource`), check validity, convert `[[wikilinks]]` to standard relative Markdown links, and record `verified: human:<id>` reviews.
-- **OKF bundles & Import as OKF**: initialize and check OKF bundles in subfolders, and locally extract `DOCX`, `PPTX`, `XLSX`, text `PDF`, `HTML`, `Markdown`, and URLs into grounded, human-reviewed OKF concepts.
+- **No duplicate `np` search hits or `^t-…` tasks**: when `Archive original` is ticked, raw Markdown notes move into `<bundle>/references/originals/<slug>.md.txt` and are cited in frontmatter `sources:` (`resource: "/references/originals/…"`). Because archived originals are `.txt` assets rather than `.md` notes, `np` never double-indexes them or double-counts task anchors, and strict OKF bundle checks pass cleanly.
+- **Quiet sidebar tree + one-click provenance**: `references/originals/` stays hidden in the sidebar tree by default (toggleable anytime from the folder menu or Command Palette), while every concept's OKF bar shows clickable `source: …` chips that open the archived original read-only in Jott.
+- **Vault-wide link rewriting**: filing or batch-clustering automatically rewrites unambiguous incoming `[[wikilinks]]` and Markdown links across the vault to the new concept path (surfacing any ambiguous bare basenames for one-by-one review) and retargets outgoing relative links and `assets/` images for the new folder depth.
