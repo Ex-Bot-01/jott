@@ -858,13 +858,34 @@ pub fn chat_approve(id: u64, allow: bool, all: bool, app: State<'_, App>) -> boo
     app.chat.approve(id, allow, all)
 }
 
-/// Converts one note to the Open Knowledge Format with the chat model. Nothing is written: the window shows the draft
-/// and saves it only when the person says so.
+/// Converts one note to the Open Knowledge Format with the chat model, suggesting a bundle subfolder path (or an
+/// existing concept to merge into) when a vault is open. Nothing is written until the person accepts.
 #[tauri::command]
-pub async fn okf_convert(rel: String, text: String, files: Option<Vec<String>>, app: State<'_, App>) -> Result<OkfDraft, ChatFailure> {
-    let now_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0);
+pub async fn okf_convert(
+    rel: String,
+    text: String,
+    files: Option<Vec<String>>,
+    bundle: Option<String>,
+    app: State<'_, App>,
+) -> Result<OkfDraft, ChatFailure> {
+    let now = now_ms();
+    let files = files.unwrap_or_default();
     let chat = app.chat.clone();
-    chat.convert_okf(&rel, &text, &files.unwrap_or_default(), now_ms).await
+    if let Ok(session) = app.current() {
+        let root = session.vault().to_path_buf();
+        let target_bundle = bundle
+            .map(|b| b.trim().trim_matches('/').to_string())
+            .filter(|b| !b.is_empty())
+            .unwrap_or_else(|| jott_core::okf::cluster::default_bundle_for(&root, Some(&rel)));
+        let query = jott_core::okf::cluster::note_title(&rel, &text);
+        let np_hits = match session.search(&query, 8, false, "hybrid", false).await {
+            Ok(results) => results.hits.into_iter().map(|h| h.path).collect(),
+            Err(_) => Vec::new(),
+        };
+        let (route, existing) = jott_core::okf::cluster::build_route_context(&root, &target_bundle, &rel, &text, &np_hits);
+        return chat.convert_okf_routed(&rel, &text, &files, &route, &existing, now).await;
+    }
+    chat.convert_okf(&rel, &text, &files, now).await
 }
 
 #[tauri::command]
@@ -1005,6 +1026,55 @@ pub async fn okf_import_propose(
 #[tauri::command]
 pub fn okf_import_write(accepted: jott_core::okf::import::Accepted, app: State<'_, App>) -> Result<jott_core::okf::import::Written, ChatFailure> {
     jott_core::okf::import::write(&vault_root(&app)?, &accepted, &today()).map_err(okf_failure)
+}
+
+#[tauri::command]
+pub fn okf_bundle_concepts(bundle: String, app: State<'_, App>) -> Result<Vec<jott_core::okf::cluster::ExistingConcept>, ChatFailure> {
+    Ok(jott_core::okf::cluster::scan_bundle_concepts(&vault_root(&app)?, &bundle).0)
+}
+
+#[tauri::command]
+pub async fn okf_file_into_bundle(
+    request: jott_core::okf::cluster::FileIntoBundleRequest,
+    app: State<'_, App>,
+) -> Result<jott_core::okf::cluster::FiledOutcome, ChatFailure> {
+    let session = app.current().map_err(|_| okf_failure("Open a folder first.".to_string()))?;
+    let day = today();
+    let now = now_ms();
+    tauri::async_runtime::spawn_blocking(move || session.okf_file_into_bundle(&request, &day, now))
+        .await
+        .map_err(|e| okf_failure(e.to_string()))?
+        .map_err(okf_failure)
+}
+
+#[tauri::command]
+pub fn okf_loose_notes(app: State<'_, App>) -> Result<Vec<jott_core::okf::cluster::LooseNote>, ChatFailure> {
+    Ok(jott_core::okf::cluster::loose_notes(&vault_root(&app)?, &today()))
+}
+
+#[tauri::command]
+pub async fn okf_cluster_propose(
+    request: jott_core::okf::cluster::ClusterRequest,
+    app: State<'_, App>,
+) -> Result<jott_core::okf::cluster::ClusterProposal, ChatFailure> {
+    let root = vault_root(&app)?;
+    let prepared = jott_core::okf::cluster::prepare_cluster(&root, &request).map_err(okf_failure)?;
+    let chat = app.chat.clone();
+    chat.propose_okf_cluster(&prepared, now_ms()).await
+}
+
+#[tauri::command]
+pub async fn okf_cluster_write(
+    accepted: jott_core::okf::cluster::AcceptedCluster,
+    app: State<'_, App>,
+) -> Result<jott_core::okf::cluster::ClusterWritten, ChatFailure> {
+    let session = app.current().map_err(|_| okf_failure("Open a folder first.".to_string()))?;
+    let day = today();
+    let now = now_ms();
+    tauri::async_runtime::spawn_blocking(move || session.okf_write_cluster(&accepted, &day, now))
+        .await
+        .map_err(|e| okf_failure(e.to_string()))?
+        .map_err(okf_failure)
 }
 
 #[tauri::command]

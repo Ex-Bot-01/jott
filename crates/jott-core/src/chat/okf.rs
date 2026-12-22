@@ -67,6 +67,85 @@ pub fn user_message(rel: &str, text: &str) -> String {
     format!("Note `{rel}`:\n{text}\n\nAnswer with the converted document only.")
 }
 
+/// Context from the target OKF bundle so single-note conversion can cluster into subfolders or merge into an existing
+/// concept.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RouteContext {
+    pub bundle: String,
+    pub folders: Vec<String>,
+    pub types: Vec<String>,
+    /// Existing concepts in the bundle, formatted as `path — title (type): description`.
+    pub catalog: Vec<String>,
+    /// Up to 3 closely related existing concepts `(bundle_path_with_md, full_or_excerpt_text)`.
+    pub related: Vec<(String, String)>,
+}
+
+/// The result of converting one note with bundle routing enabled.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RoutedFinish {
+    pub text: String,
+    /// Path inside `bundle`, always ending in `.md`, e.g. `meetings/call-with-anna.md`.
+    pub suggested_path: String,
+    /// True when `suggested_path` names an existing concept in `bundle` other than the source note itself.
+    pub merges_existing: bool,
+}
+
+pub fn routed_system_prompt() -> String {
+    "You convert one Markdown note into an Open Knowledge Format (OKF) concept document and place it in a topic folder of an OKF bundle.\n\
+     \n\
+     THE FORMAT\n\
+     1. The document starts with a frontmatter block: a line `---`, YAML lines, a line `---`. Then the Markdown body.\n\
+     2. Frontmatter keys, in this order:\n\
+        path: REQUIRED. Where this concept belongs inside the bundle, as `<topic-folder>/<slug>.md` in lowercase with hyphens \
+     (for example `meetings/call-with-anna.md` or `projects/data-platform.md`). Reuse an existing bundle folder when one fits; \
+     never use `index.md`, `log.md`, or `references/`. If the note is clearly an update to one of the Related existing concepts \
+     shown in the prompt, set `path` to that existing concept's exact path and merge both documents cleanly.\n\
+        type: REQUIRED. A short name for the kind of note, reusing an existing bundle type when it fits (for example \
+     Meeting Notes, Person, Project, Idea, Decision, Reference, How-To, Task List or Journal).\n\
+        title: a display name.\n\
+        description: ONE sentence saying what the note is about.\n\
+        tags: a list of short lowercase words, written like [meeting, budget].\n\
+        status: draft, stable or deprecated. Leave it out if unsure.\n\
+     3. Put quotes around a value that contains a colon or looks like a date or a number, for example \
+     title: \"Meeting: budget\" or \"2026-12-08\".\n\
+     4. Leave every link exactly as written, also [[wikilinks]]. Jott turns them into OKF links.\n\
+     5. The body is Markdown. Use # headings to give it structure.\n\
+     \n\
+     THE RULES\n\
+     - Keep every fact, name, date, number, task, link and code block. Write only what the note (and, when merging, the existing concept) says.\n\
+     - When merging into an existing concept, preserve every fact, section, task and link from BOTH the existing concept and the new note.\n\
+     - Keep the note's language and its wording. Only add structure.\n\
+     - Keep checkboxes `- [ ]` / `- [x]` and task ids like `^t-7f3a` exactly as written.\n\
+     - Do not write `generated` or `verified` keys. Jott adds them.\n\
+     - Answer with the document only. No explanation. No ``` around it.\n"
+        .to_string()
+}
+
+pub fn routed_user_message(rel: &str, text: &str, ctx: &RouteContext) -> String {
+    let mut msg = format!("Target OKF bundle: `{}/`\n", ctx.bundle);
+    if !ctx.folders.is_empty() {
+        msg.push_str(&format!("Existing folders in bundle (reuse when fitting): {}\n", ctx.folders.join(", ")));
+    }
+    if !ctx.types.is_empty() {
+        msg.push_str(&format!("Types already used in bundle: {}\n", ctx.types.join(", ")));
+    }
+    if !ctx.catalog.is_empty() {
+        let shown: Vec<&str> = ctx.catalog.iter().take(60).map(String::as_str).collect();
+        msg.push_str("Existing concepts in bundle:\n");
+        for item in shown {
+            msg.push_str(&format!("- {item}\n"));
+        }
+    }
+    if !ctx.related.is_empty() {
+        msg.push_str("\nRelated existing concepts (reuse an exact `path` ONLY if this note belongs inside that same concept):\n");
+        for (path, excerpt) in &ctx.related {
+            msg.push_str(&format!("--- EXISTING `{path}` ---\n{excerpt}\n--- END EXISTING `{path}` ---\n"));
+        }
+    }
+    msg.push_str(&format!("\nNote `{rel}`:\n{text}\n\nAnswer with the converted document only (including `path:` in frontmatter)."));
+    msg
+}
+
 /// How much of a note the model reads to suggest its fields: the fields describe the whole note, but the beginning
 /// says what it is, and a long note need not leave the machine for four lines of YAML.
 pub const SUGGEST_CHARS: usize = 8_000;
@@ -210,6 +289,239 @@ pub fn finish(answer: &str, original: &str, model: &str, at: &str, within: Withi
     out.push_str(standard_links(body.trim_start_matches('\n'), within).trim_end());
     out.push('\n');
     Ok(out)
+}
+
+/// Like [`finish`], but extracts the model's `path:` routing line (stripping it from the OKF frontmatter), normalises
+/// the destination subfolder path inside `bundle`, preserves frontmatter/verification history when merging into an
+/// existing concept, and resolves `[[wikilinks]]` relative to `<bundle>/<suggested_path>`.
+#[allow(clippy::too_many_arguments)]
+pub fn routed_finish(
+    answer: &str,
+    original: &str,
+    model: &str,
+    at: &str,
+    note_rel: &str,
+    bundle: &str,
+    existing_concepts: &std::collections::HashMap<String, String>,
+    files: &[String],
+) -> Result<RoutedFinish, String> {
+    let answer = unfenced(answer).replace("\r\n", "\n");
+    let Some((front, body)) = front_matter(&answer) else {
+        return Err(if answer.trim_start().starts_with("---") {
+            "The model's frontmatter is never closed with a line of `---`. Try again, or use a larger model.".to_string()
+        } else {
+            "The model did not answer with an OKF document: it has no frontmatter. Try again, or use a larger model."
+                .to_string()
+        });
+    };
+
+    let all_blocks = blocks_of(&front);
+    let raw_path = block_scalar(&all_blocks, "path");
+    let kind = block_scalar(&all_blocks, "type");
+
+    let bundle_clean = bundle.trim_matches('/');
+    let suggested_path = resolve_suggested_path(
+        raw_path.as_deref(),
+        kind.as_deref(),
+        note_rel,
+        bundle_clean,
+        existing_concepts,
+    );
+
+    let target_rel = if bundle_clean.is_empty() {
+        suggested_path.clone()
+    } else {
+        format!("{bundle_clean}/{suggested_path}")
+    };
+    let existing_target = existing_concepts
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case(&suggested_path))
+        .map(|(_, v)| v.as_str());
+    let merges_existing = existing_target.is_some() && !target_rel.eq_ignore_ascii_case(note_rel);
+
+    let mut blocks: Vec<Block> = all_blocks
+        .into_iter()
+        .filter(|b| b.key != "path" && b.key != "generated" && b.key != "verified")
+        .collect();
+
+    if let Some(target_text) = existing_target.filter(|_| merges_existing) {
+        if let Some((target_front, _)) = front_matter(&target_text.replace("\r\n", "\n")) {
+            for block in blocks_of(&target_front) {
+                if !block.key.is_empty() && block.key != "generated" && !blocks.iter().any(|b| b.key == block.key) {
+                    blocks.push(block);
+                }
+            }
+        }
+    }
+    if let Some((original_front, _)) = front_matter(&original.replace("\r\n", "\n")) {
+        for block in blocks_of(&original_front) {
+            // Keep custom keys from the original note; skip `date` on daily scratch notes unless already present when
+            // merging, because OKF uses `x-*` for custom keys (§4.1).
+            if !block.key.is_empty()
+                && block.key != "generated"
+                && (!merges_existing || block.key != "verified")
+                && !blocks.iter().any(|b| b.key == block.key)
+            {
+                blocks.push(block);
+            }
+        }
+    }
+
+    let mut out = String::from("---\n");
+    for block in &blocks {
+        for line in &block.lines {
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    out.push_str(&format!("generated: {{ by: \"jott/{}\", at: \"{at}\" }}\n---\n\n", yaml_escape(model)));
+    out.push_str(standard_links(body.trim_start_matches('\n'), Within { rel: &target_rel, files }).trim_end());
+    out.push('\n');
+
+    Ok(RoutedFinish {
+        text: out,
+        suggested_path,
+        merges_existing,
+    })
+}
+
+fn block_scalar(blocks: &[Block], key: &str) -> Option<String> {
+    let block = blocks.iter().find(|b| b.key == key)?;
+    let first = block.lines.first()?;
+    let (_, raw) = first.split_once(':')?;
+    let trimmed = raw.trim().trim_matches(['"', '\'']).trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_string())
+}
+
+fn resolve_suggested_path(
+    raw_path: Option<&str>,
+    kind: Option<&str>,
+    note_rel: &str,
+    bundle: &str,
+    existing_concepts: &std::collections::HashMap<String, String>,
+) -> String {
+    if let Some(raw) = raw_path {
+        let mut candidate = raw.replace('\\', "/").trim().trim_matches('/').to_string();
+        if !bundle.is_empty() {
+            if let Some(stripped) = candidate.strip_prefix(&format!("{bundle}/")) {
+                candidate = stripped.to_string();
+            }
+        }
+        let with_md = if candidate.to_ascii_lowercase().ends_with(".md") {
+            candidate
+        } else {
+            format!("{candidate}.md")
+        };
+        if let Some((exact, _)) = existing_concepts.iter().find(|(k, _)| k.eq_ignore_ascii_case(&with_md)) {
+            return exact.clone();
+        }
+        if let Some(cleaned) = sanitize_concept_subpath(&with_md, kind) {
+            return cleaned;
+        }
+    }
+
+    if !bundle.is_empty() {
+        let prefix = format!("{bundle}/");
+        if let Some(inside) = note_rel.replace('\\', "/").strip_prefix(&prefix) {
+            if let Some(cleaned) = sanitize_concept_subpath(inside, kind) {
+                return cleaned;
+            }
+        }
+    }
+
+    let file_name = note_rel.rsplit(['/', '\\']).next().unwrap_or("note.md");
+    let stem = file_name
+        .strip_suffix(".md")
+        .or_else(|| file_name.strip_suffix(".MD"))
+        .unwrap_or(file_name);
+    let mut slug = slug_segment(stem);
+    if slug.is_empty() || slug == "index" || slug == "log" {
+        slug = "note".to_string();
+    }
+    format!("{}/{slug}.md", folder_for_type(kind))
+}
+
+/// Ensures a bundle-relative concept path uses safe lowercase hyphenated segments inside at least one topic folder and
+/// never touches `index.md`, `log.md`, or `references/`.
+pub fn sanitize_concept_subpath(raw: &str, fallback_kind: Option<&str>) -> Option<String> {
+    let normal = raw.replace('\\', "/");
+    let without_ext = normal
+        .trim()
+        .trim_matches('/')
+        .strip_suffix(".md")
+        .or_else(|| normal.trim().trim_matches('/').strip_suffix(".MD"))
+        .unwrap_or_else(|| normal.trim().trim_matches('/'));
+    let mut parts: Vec<String> = without_ext
+        .split('/')
+        .filter(|s| !s.is_empty() && *s != "." && *s != "..")
+        .map(slug_segment)
+        .filter(|s| !s.is_empty())
+        .collect();
+    if parts.is_empty() {
+        return None;
+    }
+    if parts.first().is_some_and(|p| p == "references") {
+        parts.remove(0);
+    }
+    if parts.is_empty() {
+        return None;
+    }
+    let last = parts.last_mut().expect("non-empty");
+    if last == "index" || last == "log" {
+        *last = format!("{last}-note");
+    }
+    if parts.len() == 1 {
+        parts.insert(0, folder_for_type(fallback_kind).to_string());
+    }
+    Some(format!("{}.md", parts.join("/")))
+}
+
+pub fn folder_for_type(kind: Option<&str>) -> &'static str {
+    let lower = kind.unwrap_or("").trim().to_ascii_lowercase();
+    if lower.contains("meeting") || lower.contains("call") {
+        "meetings"
+    } else if lower.contains("project") || lower.contains("epic") || lower.contains("initiative") {
+        "projects"
+    } else if lower.contains("person") || lower.contains("people") || lower.contains("contact") || lower.contains("team") {
+        "people"
+    } else if lower.contains("decision") || lower.contains("adr") || lower.contains("rfc") {
+        "decisions"
+    } else if lower.contains("policy") || lower.contains("rule") || lower.contains("standard") {
+        "policies"
+    } else if lower.contains("how-to") || lower.contains("howto") || lower.contains("guide") || lower.contains("playbook") || lower.contains("runbook") {
+        "guides"
+    } else if lower.contains("idea") || lower.contains("brainstorm") {
+        "ideas"
+    } else if lower.contains("task") || lower.contains("todo") {
+        "tasks"
+    } else if lower.contains("journal") || lower.contains("daily") || lower.contains("log") {
+        "journal"
+    } else if lower.contains("reference") || lower.contains("metric") || lower.contains("term") || lower.contains("system") {
+        "reference"
+    } else {
+        "notes"
+    }
+}
+
+pub fn slug_segment(text: &str) -> String {
+    let mut out = String::new();
+    for ch in text.chars() {
+        let lower = ch.to_ascii_lowercase();
+        if lower.is_ascii_alphanumeric() {
+            out.push(lower);
+        } else if matches!(ch, 'ä' | 'Ä') {
+            out.push_str("ae");
+        } else if matches!(ch, 'ö' | 'Ö') {
+            out.push_str("oe");
+        } else if matches!(ch, 'ü' | 'Ü') {
+            out.push_str("ue");
+        } else if ch == 'ß' {
+            out.push_str("ss");
+        } else if !out.is_empty() && !out.ends_with('-') {
+            out.push('-');
+        }
+    }
+    out.trim_matches('-').chars().take(64).collect::<String>().trim_matches('-').to_string()
 }
 
 /// Checks one concept the way the `okf-generate` skill's validator does for the rules that apply to a single file:

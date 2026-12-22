@@ -115,6 +115,37 @@ const unquote = (v: string | undefined) => {
   return t === '' ? null : t.replace(/^"(.*)"$/, '$1')
 }
 
+function parseSources(text: string): OkfFields['sources'] {
+  const lines = text.replace(/\r\n/g, '\n').split('\n')
+  const start = bodyStart(lines)
+  if (start === 0) return []
+  const frontLines = lines.slice(1, start - 1)
+  const out: OkfFields['sources'] = []
+  let i = frontLines.findIndex((l) => /^sources:\s*$/.test(l))
+  if (i < 0) return []
+  i += 1
+  let cur: { id: string | null; title: string | null; resource: string | null } | null = null
+  const flush = () => {
+    if (cur?.resource) out.push({ id: cur.id, title: cur.title, resource: cur.resource })
+    cur = null
+  }
+  for (; i < frontLines.length; i++) {
+    const l = frontLines[i]
+    if (!/^\s/.test(l)) break
+    if (/^\s*-\s/.test(l)) {
+      flush()
+      cur = { id: null, title: null, resource: null }
+      const kv = /^\s*-\s+([A-Za-z_][\w-]*):\s*(.*)$/.exec(l)
+      if (kv && (kv[1] === 'id' || kv[1] === 'title' || kv[1] === 'resource')) cur[kv[1]] = unquote(kv[2])
+    } else if (cur) {
+      const kv = /^\s+([A-Za-z_][\w-]*):\s*(.*)$/.exec(l)
+      if (kv && (kv[1] === 'id' || kv[1] === 'title' || kv[1] === 'resource')) cur[kv[1]] = unquote(kv[2])
+    }
+  }
+  flush()
+  return out
+}
+
 export function fakeOkfFields(text: string): OkfFields {
   const front = parseFront(text)
   const kind = unquote(front?.get('type'))
@@ -130,6 +161,7 @@ export function fakeOkfFields(text: string): OkfFields {
     status: unquote(front?.get('status')),
     resource: unquote(front?.get('resource')),
     staleAfter: unquote(front?.get('stale_after')),
+    sources: parseSources(text),
     generated: null,
     verified: [],
     tier: verified ? 'human-reviewed' : 'unverified',

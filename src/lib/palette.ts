@@ -178,8 +178,10 @@ export type CommandId =
   | 'toggle-toolbar'
   | 'make-okf'
   | 'okf-restructure'
+  | 'okf-cluster'
   | 'okf-import'
   | 'okf-bundle'
+  | 'toggle-archived'
   | `recent:${string}`
 
 export interface Command {
@@ -201,6 +203,8 @@ export interface CommandFacts {
   recents: { path: string; name: string }[]
   /** How the open note is shown, for the view commands; absent where nothing is open. */
   view?: { mode: ViewMode; toolbar: boolean }
+  archivedCount?: number
+  showArchived?: boolean
 }
 
 const VIEW_COMMANDS: { mode: ViewMode; label: string; keys?: string }[] = [
@@ -243,8 +247,17 @@ export function commandList(facts: CommandFacts): Command[] {
     list.push({ id: 'okf-restructure', label: 'Restructure this note as OKF with AI…' })
   }
   if (facts.vaultOpen) {
+    list.push({ id: 'okf-cluster', label: 'Cluster loose notes into OKF bundle…' })
     list.push({ id: 'okf-import', label: 'Import as OKF…' })
     list.push({ id: 'okf-bundle', label: 'OKF bundle…' })
+    if ((facts.archivedCount ?? 0) > 0 || facts.showArchived) {
+      list.push({
+        id: 'toggle-archived',
+        label: facts.showArchived
+          ? 'Hide archived OKF originals in sidebar'
+          : `Show archived OKF originals in sidebar (${facts.archivedCount ?? 0})`,
+      })
+    }
   }
   if (facts.vaultOpen) list.push({ id: 'chat', label: 'Ask your notes', keys: 'Ctrl L' })
   list.push({ id: 'toggle-sidebar', label: 'Show or hide the sidebar', keys: 'Ctrl \\' })

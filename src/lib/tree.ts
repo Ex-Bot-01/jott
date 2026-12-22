@@ -303,3 +303,34 @@ export function sortTreeNodes(nodes: NodeEntry[], sort: TreeSort): NodeEntry[] {
   return out
 }
 
+/** True when `rel` is inside `<bundle>/references/originals/` (or the `references/originals` folder itself). */
+export function isArchivedOriginalPath(rel: string): boolean {
+  const clean = rel.replace(/\/+$/, '')
+  return (
+    clean === 'references/originals' ||
+    clean.startsWith('references/originals/') ||
+    clean.endsWith('/references/originals') ||
+    clean.includes('/references/originals/')
+  )
+}
+
+/** How many archived original files sit under `references/originals/` across the vault. */
+export function countArchivedOriginals(nodes: NodeEntry[]): number {
+  return nodes.filter((node) => node.kind !== 'Folder' && isArchivedOriginalPath(node.rel)).length
+}
+
+/** Hides `references/originals/` (and any `references` parent folder that holds nothing else) unless `showOriginals`
+ *  is switched on, so archived raw notes stay out of the active bundle tree until asked for. */
+export function filterArchivedOriginals(nodes: NodeEntry[], showOriginals: boolean): NodeEntry[] {
+  if (showOriginals) return nodes
+  const withoutOriginals = nodes.filter((node) => !isArchivedOriginalPath(node.rel))
+  return withoutOriginals.filter((node) => {
+    if (node.kind !== 'Folder') return true
+    const clean = node.rel.replace(/\/+$/, '')
+    if (clean === 'references' || clean.endsWith('/references')) {
+      return withoutOriginals.some((other) => other.rel !== node.rel && other.rel.startsWith(`${clean}/`))
+    }
+    return true
+  })
+}
+

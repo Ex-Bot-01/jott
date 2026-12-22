@@ -22,7 +22,10 @@
   import { saveWord, statusItem, needFor, type Need } from './lib/statusItem'
   import {
   actionsFor,
+  countArchivedOriginals,
+  filterArchivedOriginals,
   flattenTree,
+  isArchivedOriginalPath,
   moveTargets,
   moveTo,
   notesAwaitingEmbedding,
@@ -41,6 +44,7 @@
   import RelinkDialog from './lib/RelinkDialog.svelte'
   import OkfDialog from './lib/OkfDialog.svelte'
   import OkfBundleDialog from './lib/OkfBundleDialog.svelte'
+  import OkfClusterDialog from './lib/OkfClusterDialog.svelte'
   import OkfImportDialog from './lib/OkfImportDialog.svelte'
   import { copyPath, REVIEWER_KEY } from './lib/okf'
   import { clearVaultImageCache, invalidateVaultImage, isRasterImageName } from './lib/vaultImages'
@@ -428,9 +432,11 @@
   let noteMenuOpen = $state(false)
   let okfMenuOpen = $state(false)
   let outlineMenuOpen = $state(false)
-  /** The OKF bundle and Import as OKF dialogs. */
+  /** The OKF bundle, Cluster, and Import as OKF dialogs. */
   let okfBundleOpen = $state(false)
+  let okfClusterOpen = $state(false)
   let okfImportOpen = $state(false)
+  let showArchivedOriginals = $state(false)
   /** In-note Ctrl+F search bar, Editor ref, Today view, Back/Forward stack, Outline, Links, Relink, and Pinned pane. */
   let findOpen = $state(false)
   let editorRef = $state<Editor | undefined>()
@@ -583,7 +589,9 @@
    *  destination for the keyboard, not another thing to tab through on the way to a note. */
   let treeHost = $state<HTMLElement | undefined>()
 
-  const rows = $derived(flattenTree(sortTreeNodes(listing?.nodes ?? [], treeSort), openFolders))
+  const archivedCount = $derived(countArchivedOriginals(listing?.nodes ?? []))
+  const visibleNodes = $derived(filterArchivedOriginals(listing?.nodes ?? [], showArchivedOriginals))
+  const rows = $derived(flattenTree(sortTreeNodes(visibleNodes, treeSort), openFolders))
   /** A folder is "open" only while its parent is; `flattenTree` handles the hiding, this holds the wish. */
   const vaultName = $derived(listing ? basename(listing.vault) : null)
   /** Whether what is selected belongs to note-processor rather than to the person. The row menu already refuses these
@@ -1104,7 +1112,7 @@
     const content = await call(() => ipc.readNote(rel))
     if (!content) return
     showToday = false
-    note = content
+    note = isArchivedOriginalPath(rel) ? { ...content, readonly: true } : content
     selected = rel
     if (recordNav) navStack = pushNav(navStack, rel)
     remember(rel)
@@ -1221,6 +1229,7 @@
             showVersions ||
             okfFor !== null ||
             okfBundleOpen ||
+            okfClusterOpen ||
             okfImportOpen,
           findOpen,
           drawerOpen: showDiagnostics,
@@ -1334,6 +1343,8 @@
       canAllowEmbeddings: cardCanAllow || consent !== null || (embeddingsOffer !== null && awaitingEmbed > 0),
       recents: recents.map((path) => ({ path, name: basename(path) })),
       view: selected !== null ? { mode: editorSettings.mode, toolbar: editorSettings.toolbar } : undefined,
+      archivedCount,
+      showArchived: showArchivedOriginals,
     }),
   )
 
@@ -1358,11 +1369,17 @@
       case 'okf-restructure':
         if (selected !== null) okfFor = selected
         return
+      case 'okf-cluster':
+        okfClusterOpen = true
+        return
       case 'okf-import':
         okfImportOpen = true
         return
       case 'okf-bundle':
         okfBundleOpen = true
+        return
+      case 'toggle-archived':
+        showArchivedOriginals = !showArchivedOriginals
         return
       case 'new-note':
         createInToolbar('new')
@@ -1609,6 +1626,61 @@
     await refresh()
     await openNote(to)
     notice = `Saved the ${reviewed ? 'reviewed ' : ''}OKF version as ${to}; ${rel} is unchanged.`
+  }
+
+  function unfoldParents(rel: string) {
+    const parts = rel.split('/').slice(0, -1)
+    if (parts.length === 0) return
+    const next = new Set(openFolders)
+    for (let i = 1; i <= parts.length; i++) {
+      next.add(parts.slice(0, i).join('/'))
+    }
+    openFolders = next
+  }
+
+  async function filedOkf(sourceRel: string, outcome: ipc.OkfFiledOutcome, reviewed: boolean) {
+    if (outcome.archivedTo && outcome.conceptRel !== sourceRel) {
+      navStack = renameInNav(navStack, sourceRel, outcome.conceptRel)
+      if (pinnedRef?.kind === 'Note' && pinnedRef.rel === sourceRel) {
+        pinnedRef = { ...pinnedRef, rel: outcome.conceptRel }
+      }
+    }
+    unfoldParents(outcome.conceptRel)
+    await refresh()
+    await openNote(outcome.conceptRel, '', false)
+    if (outcome.ambiguousLinks.length > 0) {
+      relinkPlan = { from: sourceRel, to: outcome.conceptRel, edits: outcome.ambiguousLinks }
+    }
+    const details: string[] = []
+    if (outcome.archivedTo && outcome.conceptRel !== sourceRel) details.push('original archived')
+    if (outcome.relinked.length > 0) {
+      details.push(`${outcome.relinked.length} note${outcome.relinked.length === 1 ? '' : 's'} relinked`)
+    }
+    const suffix = details.length > 0 ? ` (${details.join(', ')})` : ''
+    const verb = outcome.merged ? 'Merged' : 'Filed'
+    notice = `${verb} ${reviewed ? 'reviewed ' : ''}OKF concept at ${outcome.conceptRel}${suffix}.`
+  }
+
+  async function clusteredOkf(written: ipc.OkfClusterWritten) {
+    if (written.concepts[0]) unfoldParents(written.concepts[0])
+    await refresh()
+    if (written.concepts[0]) await openNote(written.concepts[0])
+    if (written.ambiguousLinks.length > 0) {
+      relinkPlan = {
+        from: 'clustered notes',
+        to: written.concepts[0] ?? `${written.bundle}/`,
+        edits: written.ambiguousLinks,
+      }
+    }
+    const details: string[] = []
+    if (written.archived.length > 0) {
+      details.push(`${written.archived.length} original${written.archived.length === 1 ? '' : 's'} archived`)
+    }
+    if (written.relinked.length > 0) {
+      details.push(`${written.relinked.length} note${written.relinked.length === 1 ? '' : 's'} relinked`)
+    }
+    const suffix = details.length > 0 ? ` (${details.join(', ')})` : ''
+    notice = `Clustered ${written.concepts.length} OKF concept${written.concepts.length === 1 ? '' : 's'} into ${written.bundle}/${suffix}.`
   }
 
   /** Counts up with every request so a late answer can be recognised as late. */
@@ -2226,6 +2298,9 @@
       sortOrder={treeSort}
       onsortchange={setTreeSort}
       onmoveinto={moveIntoFolderFromTree}
+      {archivedCount}
+      showArchived={showArchivedOriginals}
+      ontogglearchived={() => (showArchivedOriginals = !showArchivedOriginals)}
       bind:treeHost
       bind:vaultMenu={vaultMenuOpen}
       ontoggle={toggleFolder}
@@ -2304,6 +2379,7 @@
       stamp={!showToday && selectedRow && selectedRow.kind === 'Note' ? { tone: selectedRow.tone, title: selectedRow.title } : null}
       onokf={!showToday && selected !== null && !selectedIsGenerated && !(note?.readonly ?? false) ? () => (okfFor = selected) : null}
       onmakeokf={!showToday && selected !== null && !selectedIsGenerated && !(note?.readonly ?? false) ? () => (makingOkf = true) : null}
+      onokfcluster={listing !== null ? () => (okfClusterOpen = true) : null}
       onokfimport={listing !== null ? () => (okfImportOpen = true) : null}
       onokfbundle={listing !== null ? () => (okfBundleOpen = true) : null}
       mode={showToday ? null : editorSettings.mode}
@@ -2690,11 +2766,24 @@
       loadText={() => okfText(okfFor ?? '')}
       onapply={(text, reviewed) => applyOkf(okfFor ?? '', text, reviewed)}
       oncopy={(text, reviewed) => copyOkf(okfFor ?? '', text, reviewed)}
+      onfiled={(outcome, reviewed) => filedOkf(okfFor ?? '', outcome, reviewed)}
       onendpoints={() => {
         okfFor = null
         void openSettings('endpoints')
       }}
       onclose={() => (okfFor = null)}
+    />
+  {/if}
+
+  {#if okfClusterOpen}
+    <OkfClusterDialog
+      current={selected}
+      onendpoints={() => {
+        okfClusterOpen = false
+        void openSettings('endpoints')
+      }}
+      onwritten={clusteredOkf}
+      onclose={() => (okfClusterOpen = false)}
     />
   {/if}
 

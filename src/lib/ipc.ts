@@ -820,11 +820,18 @@ export interface OkfDraft {
   cut: boolean
   /** What core's OKF check found: errors block accepting the draft until they are fixed. */
   check: { errors: string[]; warnings: string[] }
+  /** Target bundle folder (for example `"knowledge"`). */
+  suggestedBundle?: string
+  /** Suggested path inside `suggestedBundle` (for example `"meetings/call-with-anna.md"`). */
+  suggestedPath?: string
+  /** True when `suggestedPath` matches an existing concept in `suggestedBundle` other than the source note. */
+  mergesExisting?: boolean
 }
 
 /** Sends the note's text to the chat model and answers the converted document. Nothing is written. `files` is every
  *  file in the folder, so the note's `[[wikilinks]]` can be resolved. */
-export const okfConvert = (rel: string, text: string, files: string[]) => invoke<OkfDraft>('okf_convert', { rel, text, files })
+export const okfConvert = (rel: string, text: string, files: string[], bundle: string | null = null) =>
+  invoke<OkfDraft>('okf_convert', { rel, text, files, bundle })
 export const okfCancel = () => invoke<boolean>('okf_cancel')
 /** The person accepted the reviewed draft: answers it with their `verified` event added. Refuses a draft that is not
  *  valid OKF. Nothing is written. */
@@ -847,6 +854,12 @@ export interface OkfEvent {
 
 export type TrustTier = 'unverified' | 'machine-confirmed' | 'human-reviewed'
 
+export interface OkfSourceRef {
+  id: string | null
+  title: string | null
+  resource: string
+}
+
 /** The frontmatter read as an OKF consumer reads it. `concept` is false for a plain note, which shows no panel. */
 export interface OkfFields {
   frontmatter: boolean
@@ -858,6 +871,7 @@ export interface OkfFields {
   status: string | null
   resource: string | null
   staleAfter: string | null
+  sources: OkfSourceRef[]
   generated: OkfEvent | null
   verified: OkfEvent[]
   tier: TrustTier
@@ -1003,6 +1017,88 @@ export const okfImportPropose = (bundle: string, sources: OkfSource[]) =>
 /** Writes the accepted concepts as new files, copies local originals in, and updates log.md and the indexes. */
 export const okfImportWrite = (bundle: string, concepts: { path: string; text: string }[], sources: OkfSource[]) =>
   invoke<OkfWritten>('okf_import_write', { accepted: { bundle, concepts, sources } })
+
+export interface OkfExistingConcept {
+  path: string
+  type: string
+  title: string
+  description: string
+}
+
+export interface OkfFileIntoBundleRequest {
+  sourceRel: string
+  original: string
+  bundle: string
+  conceptPath: string
+  draftRel?: string | null
+  text: string
+  reviewer?: string | null
+  allowOverwrite?: boolean
+  archiveOriginal?: boolean
+}
+
+export interface OkfFiledOutcome {
+  conceptRel: string
+  bundle: string
+  archivedTo: string | null
+  merged: boolean
+  relinked: string[]
+  ambiguousLinks: LinkRewrite[]
+  indexes: string[]
+}
+
+export interface OkfLooseNote {
+  rel: string
+  title: string
+  words: number
+  isConcept: boolean
+  isTodayDaily: boolean
+}
+
+export interface OkfClusteredConcept {
+  path: string
+  title: string
+  sourceRels: string[]
+  text: string
+  check: { errors: string[]; warnings: string[] }
+  grounding: string[]
+  mergesExisting: boolean
+}
+
+export interface OkfClusterProposal {
+  bundle: string
+  model: string
+  concepts: OkfClusteredConcept[]
+  problems: string[]
+  warnings: string[]
+}
+
+export interface OkfClusterWritten {
+  bundle: string
+  concepts: string[]
+  archived: string[]
+  relinked: string[]
+  ambiguousLinks: LinkRewrite[]
+  indexes: string[]
+}
+
+export const okfBundleConcepts = (bundle: string) =>
+  invoke<OkfExistingConcept[]>('okf_bundle_concepts', { bundle })
+
+export const okfFileIntoBundle = (request: OkfFileIntoBundleRequest) =>
+  invoke<OkfFiledOutcome>('okf_file_into_bundle', { request })
+
+export const okfLooseNotes = () => invoke<OkfLooseNote[]>('okf_loose_notes')
+
+export const okfClusterPropose = (bundle: string, rels: string[]) =>
+  invoke<OkfClusterProposal>('okf_cluster_propose', { request: { bundle, rels } })
+
+export const okfClusterWrite = (
+  bundle: string,
+  concepts: { path: string; text: string; sourceRels: string[]; allowOverwrite: boolean }[],
+  archiveOriginals: boolean,
+  reviewer: string | null = null,
+) => invoke<OkfClusterWritten>('okf_cluster_write', { accepted: { bundle, concepts, archiveOriginals, reviewer } })
 
 // ---- Links, safe rename/move relinking, vault images, tags, and Reveal in Explorer ----
 

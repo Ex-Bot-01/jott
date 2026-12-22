@@ -3,6 +3,7 @@
 
 import { placeWords } from './chat'
 import type { Place } from './ipc'
+import { linkGoal, normalise, type LinkGoal } from './noteLinks'
 
 /** Where the reviewer id the person typed is remembered. Jott never guesses it from the computer: OKF's `okf-generate`
  *  skill forbids inferring a `human:` id from a login name, because a review is a claim about a person. */
@@ -84,6 +85,41 @@ export function suggestSentence(name: string, model: string, host: string | null
 export function importSentence(count: number, model: string, host: string | null | undefined, place: Place | null | undefined): string {
   const what = count === 1 ? 'the text read from 1 document' : `the text read from ${count} documents`
   return `Jott sends ${what} to ${model}${hostWords(host, place)}, which proposes OKF concepts from it. You review and edit every concept, and nothing is written until you import them.`
+}
+
+/** What Cluster notes into OKF bundle says before the selected vault notes leave. */
+export function clusterSentence(
+  count: number,
+  bundle: string,
+  model: string,
+  host: string | null | undefined,
+  place: Place | null | undefined,
+): string {
+  const what = count === 1 ? '1 note' : `${count} notes`
+  return `Jott sends ${what} from this folder to ${model}${hostWords(host, place)}, which clusters and converts ${count === 1 ? 'it' : 'them'} into OKF concepts inside ${bundle}/. You review and edit every concept and destination path before anything is written or archived.`
+}
+
+/** Resolves an OKF `sources[].resource` entry (where leading `/` means the bundle root in OKF v0.3 §6.2) into a
+ *  vault note/asset path or external URL. */
+export function resolveSourceGoal(resource: string, fromRel: string, files: readonly string[]): LinkGoal {
+  const raw = resource.trim()
+  if (raw === '') return { kind: 'none' }
+  if (/^(https?|mailto):/i.test(raw)) return { kind: 'external', url: raw }
+  if (raw.startsWith('/')) {
+    const sub = raw.replace(/^\/+/, '')
+    const parts = fromRel.split('/').slice(0, -1)
+    const fileSet = new Set(files)
+    for (let depth = parts.length; depth >= 1; depth--) {
+      const prefix = parts.slice(0, depth).join('/')
+      const candidate = normalise([...prefix.split('/'), ...sub.split('/')])
+      if (candidate && (fileSet.has(candidate) || fileSet.has(`${prefix}/index.md`))) {
+        return { kind: 'note', rel: candidate }
+      }
+    }
+    const rootCandidate = normalise(sub.split('/'))
+    return rootCandidate ? { kind: 'note', rel: rootCandidate } : { kind: 'none' }
+  }
+  return linkGoal(raw, fromRel)
 }
 
 /** How many `[[wikilinks]]` (and `![[embeds]]`) a note has outside fenced and inline code: what "Convert wikilinks"

@@ -6,7 +6,7 @@
 
   import { onDestroy, onMount } from 'svelte'
   import * as ipc from './ipc'
-  import type { ChatFailure, ChatStatus, OkfDraft } from './ipc'
+  import type { ChatFailure, ChatStatus, OkfBundle, OkfDraft, OkfExistingConcept, OkfFiledOutcome } from './ipc'
   import { bodyWords, confirmSentence, LONG_NOTE_WORDS, missingLines, REVIEWER_KEY, shrinkWarning } from './okf'
   import { displayName } from './palette'
 
@@ -16,6 +16,7 @@
     loadText,
     onapply,
     oncopy,
+    onfiled = null,
     onendpoints,
     onclose,
   }: {
@@ -28,12 +29,20 @@
     onapply: (text: string, reviewed: boolean) => Promise<void>
     /** Write the accepted text to a new note beside it. */
     oncopy: (text: string, reviewed: boolean) => Promise<void>
+    /** File the accepted concept into an OKF bundle, optionally archiving the raw note and updating backlinks. */
+    onfiled?: ((outcome: OkfFiledOutcome, reviewed: boolean) => Promise<void>) | null
     onendpoints: () => void
     onclose: () => void
   } = $props()
 
   let chat = $state<ChatStatus | null>(null)
   let original = $state<string | null>(null)
+  let bundles = $state<OkfBundle[]>([])
+  let existingConcepts = $state<OkfExistingConcept[]>([])
+  let bundle = $state('knowledge')
+  let conceptPath = $state('')
+  let archiveOriginal = $state(true)
+  let allowOverwrite = $state(false)
   let stage = $state<'confirm' | 'working' | 'review' | 'error'>('confirm')
   let draft = $state<OkfDraft | null>(null)
   /** The new version as the person has it now, edits included. */
@@ -59,11 +68,57 @@
   const canAccept = $derived(checked && (!alsoReview || reviewer.trim() !== '') && edited.trim() !== '' && !busy)
   const seconds = $derived(Math.max(0, Math.floor((now - started) / 1000)))
 
+  const cleanBundle = $derived(bundle.trim().replace(/^\/+|\/+$/g, ''))
+  const cleanConceptPath = $derived.by(() => {
+    const p = conceptPath.trim().replace(/^\/+|\/+$/g, '').replace(/\\/g, '/')
+    if (!p) return ''
+    return p.toLowerCase().endsWith('.md') ? p : `${p}.md`
+  })
+  const fullTargetRel = $derived(cleanBundle && cleanConceptPath ? `${cleanBundle}/${cleanConceptPath}` : '')
+  const sameAsSource = $derived(fullTargetRel !== '' && fullTargetRel.toLowerCase() === rel.toLowerCase())
+  const collidingConcept = $derived(
+    !sameAsSource && cleanConceptPath !== ''
+      ? existingConcepts.find((c) => c.path.toLowerCase() === cleanConceptPath.toLowerCase()) ?? null
+      : null,
+  )
+  const bundleExists = $derived(bundles.some((b) => b.rel === cleanBundle))
+  const canFileIntoBundle = $derived(
+    canAccept &&
+      onfiled !== null &&
+      cleanBundle !== '' &&
+      cleanConceptPath !== '' &&
+      (!collidingConcept || allowOverwrite),
+  )
+
+  function fallbackPathFor(noteRel: string): string {
+    const stem = noteRel
+      .split('/')
+      .pop()!
+      .replace(/\.md$/i, '')
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-|-$/g, '') || 'note'
+    return `notes/${stem}.md`
+  }
+
   function storedReviewer(): string {
     try {
       return localStorage.getItem(REVIEWER_KEY) ?? ''
     } catch {
       return ''
+    }
+  }
+
+  async function loadBundleConcepts(targetBundle: string) {
+    const clean = targetBundle.trim().replace(/^\/+|\/+$/g, '')
+    if (!clean) {
+      existingConcepts = []
+      return
+    }
+    try {
+      existingConcepts = await ipc.okfBundleConcepts(clean)
+    } catch {
+      existingConcepts = []
     }
   }
 
@@ -74,6 +129,16 @@
       chat = await ipc.chatStatus()
     } catch (e) {
       error = (e as ChatFailure)?.message ?? String(e)
+    }
+    try {
+      const found = (await ipc.okfBundles()).filter((b) => b.rel !== '')
+      bundles = found
+      const inside = found.find((b) => rel.startsWith(`${b.rel}/`))
+      const kb = found.find((b) => b.rel === 'knowledge')
+      bundle = (inside ?? kb ?? found[0])?.rel ?? 'knowledge'
+      await loadBundleConcepts(bundle)
+    } catch {
+      bundles = []
     }
     try {
       original = await loadText()
@@ -93,8 +158,15 @@
     timer = setInterval(() => (now = Date.now()), 1000)
     try {
       original = await loadText()
-      draft = await ipc.okfConvert(rel, original, files)
+      draft = await ipc.okfConvert(rel, original, files, cleanBundle || null)
       edited = draft.text
+      if (draft.suggestedBundle?.trim()) {
+        bundle = draft.suggestedBundle.trim()
+      }
+      conceptPath = draft.suggestedPath?.trim() || fallbackPathFor(rel)
+      allowOverwrite = Boolean(draft.mergesExisting)
+      archiveOriginal = true
+      await loadBundleConcepts(bundle)
       checked = false
       stage = 'review'
     } catch (e) {
@@ -142,6 +214,46 @@
         }
       }
       await (how === 'apply' ? onapply(accepted, who !== null) : oncopy(accepted, who !== null))
+      onclose()
+    } catch (e) {
+      error = (e as { message?: string })?.message ?? String(e)
+    } finally {
+      busy = false
+    }
+  }
+
+  async function fileIntoBundle() {
+    if (!canFileIntoBundle || !onfiled) return
+    busy = true
+    error = null
+    try {
+      if ((await loadText()) !== original) {
+        throw new Error(`${name} changed while you were reviewing, so nothing was filed or archived. Close this and convert again.`)
+      }
+      const who = alsoReview ? reviewer.trim() : null
+      if (who) {
+        try {
+          localStorage.setItem(REVIEWER_KEY, who)
+        } catch {
+          // No storage: the id is asked again next time.
+        }
+      }
+      const draftRel =
+        draft?.suggestedBundle && draft?.suggestedPath
+          ? `${draft.suggestedBundle.replace(/^\/+|\/+$/g, '')}/${draft.suggestedPath.replace(/^\/+/, '')}`
+          : null
+      const outcome = await ipc.okfFileIntoBundle({
+        sourceRel: rel,
+        original: original ?? '',
+        bundle: cleanBundle,
+        conceptPath: cleanConceptPath,
+        draftRel,
+        text: edited,
+        reviewer: who,
+        allowOverwrite,
+        archiveOriginal,
+      })
+      await onfiled(outcome, who !== null)
       onclose()
     } catch (e) {
       error = (e as { message?: string })?.message ?? String(e)
@@ -250,6 +362,54 @@
     </div>
 
     <div class="accept">
+      {#if onfiled}
+        <div class="dest" data-testid="okf-destination">
+          <div class="dest-fields">
+            <label class="dest-field">
+              <span>Bundle {!bundleExists && cleanBundle ? '(will create)' : ''}</span>
+              <input
+                data-testid="okf-dest-bundle"
+                list="okf-bundle-list"
+                placeholder="knowledge"
+                bind:value={bundle}
+                onchange={() => void loadBundleConcepts(bundle)}
+                spellcheck="false"
+              />
+              <datalist id="okf-bundle-list">
+                {#each bundles as b (b.rel)}
+                  <option value={b.rel}>{b.title ?? b.rel}</option>
+                {/each}
+              </datalist>
+            </label>
+            <label class="dest-field grow-field">
+              <span>Path in bundle</span>
+              <input
+                data-testid="okf-dest-path"
+                placeholder="meetings/call-with-anna.md"
+                bind:value={conceptPath}
+                spellcheck="false"
+              />
+            </label>
+          </div>
+          {#if collidingConcept}
+            <label class="check merge-warn" data-testid="okf-merge-notice">
+              <input type="checkbox" data-testid="okf-allow-merge" bind:checked={allowOverwrite} />
+              <span>
+                Update existing concept <code>{cleanBundle}/{collidingConcept.path}</code> ({collidingConcept.title})
+              </span>
+            </label>
+          {/if}
+          {#if !sameAsSource}
+            <label class="check">
+              <input type="checkbox" data-testid="okf-archive-original" bind:checked={archiveOriginal} />
+              <span>
+                Archive original <code>{rel}</code> into <code>{cleanBundle || 'knowledge'}/references/originals/</code>
+                (hidden in tree, cited in <code>sources</code>, incoming links updated)
+              </span>
+            </label>
+          {/if}
+        </div>
+      {/if}
       <label class="check">
         <input type="checkbox" data-testid="okf-checked" bind:checked />
         <span>I have read the new version and checked it against the original.</span>
@@ -275,7 +435,20 @@
         </p>
       {/if}
       <div class="row">
-        <button type="button" class="primary" data-testid="okf-accept" disabled={!canAccept} onclick={() => void accept('apply')}>Accept and replace {name}</button>
+        {#if onfiled}
+          <button
+            type="button"
+            class="primary"
+            data-testid="okf-file-bundle"
+            disabled={!canFileIntoBundle}
+            onclick={() => void fileIntoBundle()}
+          >
+            {collidingConcept ? `Accept & merge into ${cleanBundle}/` : `Accept & file into ${cleanBundle || 'bundle'}/`}
+          </button>
+        {/if}
+        <button type="button" class:primary={!onfiled} data-testid="okf-accept" disabled={!canAccept} onclick={() => void accept('apply')}>
+          {onfiled ? `Replace ${name} in place` : `Accept and replace ${name}`}
+        </button>
         <button type="button" data-testid="okf-accept-copy" disabled={!canAccept} onclick={() => void accept('copy')}>Accept as a copy</button>
         <button type="button" data-testid="okf-discard" disabled={busy} onclick={onclose}>Cancel</button>
         {#if hint}<span class="quiet" role="status">{hint}</span>{/if}
@@ -433,6 +606,45 @@
     gap: 8px;
     padding-top: 10px;
     border-top: 1px solid var(--line);
+  }
+  .dest {
+    display: grid;
+    gap: 6px;
+    padding: 8px 10px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: color-mix(in srgb, var(--surface) 70%, var(--paper));
+    font-size: 12.5px;
+  }
+  .dest-fields {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    align-items: flex-end;
+  }
+  .dest-field {
+    display: grid;
+    gap: 3px;
+    min-width: 11rem;
+  }
+  .dest-field.grow-field {
+    flex: 1;
+    min-width: 16rem;
+  }
+  .dest-field > span {
+    color: var(--muted);
+    font-size: 12px;
+  }
+  .dest-field input {
+    padding: 4px 8px;
+    border: 1px solid var(--line-strong);
+    border-radius: 5px;
+    background: var(--surface);
+    color: var(--ink);
+    font: 12.5px/1.4 ui-monospace, SFMono-Regular, Consolas, monospace;
+  }
+  .merge-warn {
+    color: #b0552b;
   }
   .who {
     display: flex;
