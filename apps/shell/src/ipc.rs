@@ -936,11 +936,13 @@ pub fn okf_make_concept(
     author: Option<String>,
     rel: Option<String>,
     files: Option<Vec<String>>,
+    verified: Option<bool>,
 ) -> Result<String, ChatFailure> {
     let at = jott_core::chat::local::rfc3339_utc(now_ms());
     let files = files.unwrap_or_default();
     let links = rel.as_deref().map(|rel| jott_core::chat::okf::Within { rel, files: &files });
-    jott_core::chat::okf_fields::make_concept(&text, &edits, author.as_deref(), &at, links).map_err(okf_failure)
+    jott_core::chat::okf_fields::make_concept(&text, &edits, author.as_deref(), &at, links, verified.unwrap_or(false))
+        .map_err(okf_failure)
 }
 
 /// The text to save when the person accepts a converted note. `reviewer` records their review too, only when they

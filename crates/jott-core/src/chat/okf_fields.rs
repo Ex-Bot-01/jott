@@ -25,6 +25,15 @@ pub struct Event {
     pub at: String,
 }
 
+/// One verification event in `verified`, with whether it is current against `generated.at` (§5.2–5.3).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct VerifiedEvent {
+    pub by: String,
+    pub at: String,
+    /// True when `at >= generated.at`, or when no `generated` is recorded; false when older (history).
+    pub current: bool,
+}
+
 /// One source entry in the concept's `sources` list (§5.1), so the panel can open an archived original or URL.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -53,7 +62,7 @@ pub struct Fields {
     pub stale_after: Option<String>,
     pub sources: Vec<SourceRef>,
     pub generated: Option<Event>,
-    pub verified: Vec<Event>,
+    pub verified: Vec<VerifiedEvent>,
     /// `unverified`, `machine-confirmed` or `human-reviewed`, from the current verifications only (§5.3).
     pub tier: &'static str,
     /// A person reviewed it, but before the last change to the content.
@@ -132,7 +141,7 @@ pub fn fields(text: &str, now_ms: i64) -> Fields {
         None => Vec::new(),
     };
     out.generated = get("generated").and_then(event);
-    out.verified = match get("verified") {
+    let raw_verified: Vec<Event> = match get("verified") {
         Some(Yaml::Array(items)) => items.iter().filter_map(event).collect(),
         Some(other) => event(other).into_iter().collect(),
         None => Vec::new(),
@@ -141,15 +150,22 @@ pub fn fields(text: &str, now_ms: i64) -> Fields {
     // A verification is current when it is at or after the last meaningful change, or when nothing records one (§5.3).
     // A time that cannot be read cannot be shown to be current.
     let changed = out.generated.as_ref().map(|g| parse_time(&g.at));
-    let current = |e: &Event| match (&changed, parse_time(&e.at)) {
+    let is_current = |e: &Event| match (&changed, parse_time(&e.at)) {
         (None, _) => true,
         (Some(Some(changed)), Some(at)) => at >= *changed,
         _ => false,
     };
-    let human = |e: &Event| e.by.starts_with("human:");
-    out.tier = if out.verified.iter().any(|e| current(e) && human(e)) {
+    out.verified = raw_verified
+        .into_iter()
+        .map(|e| {
+            let current = is_current(&e);
+            VerifiedEvent { by: e.by, at: e.at, current }
+        })
+        .collect();
+    let human = |e: &VerifiedEvent| e.by.starts_with("human:");
+    out.tier = if out.verified.iter().any(|e| e.current && human(e)) {
         "human-reviewed"
-    } else if out.verified.iter().any(current) {
+    } else if out.verified.iter().any(|e| e.current) {
         "machine-confirmed"
     } else {
         "unverified"
@@ -178,14 +194,25 @@ pub fn set_fields(text: &str, edits: &[FieldEdit]) -> Result<String, String> {
 }
 
 /// Make a plain note an OKF concept: frontmatter with the given keys (a non-empty `type` among them) goes on top, and
-/// `generated` says the person wrote it when their id is known. The body is not changed, except that `[[wikilinks]]`
-/// become standard links when the person asked for that (`links`): OKF does not count a wikilink as a link. A note
-/// that already has frontmatter without a `type` gets the keys added to it.
-pub fn make_concept(text: &str, edits: &[FieldEdit], author: Option<&str>, at: &str, links: Option<Within>) -> Result<String, String> {
+/// `generated` says the person wrote it when their id is known. When `verified` is true, their `verified` event is
+/// also recorded with the same timestamp (never done unless explicitly asked, and requires an author name). The body
+/// is not changed, except that `[[wikilinks]]` become standard links when the person asked for that (`links`): OKF
+/// does not count a wikilink as a link. A note that already has frontmatter without a `type` gets the keys added to it.
+pub fn make_concept(
+    text: &str,
+    edits: &[FieldEdit],
+    author: Option<&str>,
+    at: &str,
+    links: Option<Within>,
+    verified: bool,
+) -> Result<String, String> {
     let author = match author.map(str::trim).filter(|a| !a.is_empty()) {
         Some(a) => Some(person(a)?),
         None => None,
     };
+    if verified && author.is_none() {
+        return Err("Say who verified the note: OKF records the person as human:<name>.".to_string());
+    }
     let crlf = text.contains("\r\n");
     let normal = text.replace("\r\n", "\n");
     let has_type = edits.iter().any(|e| e.key == "type" && matches!(&e.value, Some(FieldValue::Text(t)) if !t.trim().is_empty()));
@@ -211,10 +238,15 @@ pub fn make_concept(text: &str, edits: &[FieldEdit], author: Option<&str>, at: &
     for edit in edits {
         apply(&mut blocks, edit)?;
     }
-    if let Some(author) = author {
-        set_generated(&mut blocks, &author, at);
+    if let Some(author) = &author {
+        set_generated(&mut blocks, author, at);
     }
-    Ok(endings(assemble(&blocks, &body), crlf))
+    let out = endings(assemble(&blocks, &body), crlf);
+    if verified {
+        super::okf::verify(&out, author.as_deref().expect("checked above"), at)
+    } else {
+        Ok(out)
+    }
 }
 
 /// The person changed the content: record them in `generated`, so a review older than this change no longer counts as
@@ -494,12 +526,26 @@ mod tests {
     #[test]
     fn only_current_human_reviews_make_a_concept_human_reviewed() {
         let reviewed = "---\ntype: Metric\ngenerated: { by: agent/x, at: \"2026-06-20T14:00:00Z\" }\nverified: { by: \"human:ana\", at: \"2026-06-25T09:00:00Z\" }\n---\n";
-        assert_eq!(fields(reviewed, NOW).tier, "human-reviewed");
+        let r = fields(reviewed, NOW);
+        assert_eq!(r.tier, "human-reviewed");
+        assert_eq!(r.generated, Some(Event { by: "agent/x".into(), at: "2026-06-20T14:00:00Z".into() }));
+        assert_eq!(r.verified, vec![VerifiedEvent { by: "human:ana".into(), at: "2026-06-25T09:00:00Z".into(), current: true }]);
 
-        let changed_since = "---\ntype: Metric\ngenerated: { by: agent/x, at: \"2026-07-01T00:00:00+02:00\" }\nverified:\n  - { by: \"human:ana\", at: \"2026-06-25T09:00:00Z\" }\n  - { by: \"process:nightly\", at: \"2026-07-02\" }\n---\n";
+        let changed_since = "---\ntype: Metric\ngenerated: { by: reference_agent/gemini-2.5-pro, at: \"2026-09-02T10:00:00Z\" }\nverified:\n  - { by: \"human:jsmith\", at: \"2026-08-25T09:00:00Z\" }\n  - { by: \"process:finance-nightly\", at: \"2026-09-03T02:00:00Z\" }\n---\n";
         let f = fields(changed_since, NOW);
         assert_eq!(f.tier, "machine-confirmed");
         assert!(f.reviewed_before_change);
+        assert_eq!(
+            f.generated,
+            Some(Event { by: "reference_agent/gemini-2.5-pro".into(), at: "2026-09-02T10:00:00Z".into() })
+        );
+        assert_eq!(
+            f.verified,
+            vec![
+                VerifiedEvent { by: "human:jsmith".into(), at: "2026-08-25T09:00:00Z".into(), current: false },
+                VerifiedEvent { by: "process:finance-nightly".into(), at: "2026-09-03T02:00:00Z".into(), current: true },
+            ]
+        );
 
         let team = "---\ntype: Metric\nverified: { by: \"team:finance\", at: \"2026-06-25\" }\n---\n";
         assert_eq!(fields(team, NOW).tier, "machine-confirmed", "a team is not a person");
@@ -553,7 +599,7 @@ mod tests {
     #[test]
     fn making_a_concept_prepends_frontmatter_and_leaves_the_body_byte_for_byte() {
         let body = "# Kestrel\r\n\r\nThe **kestrel** sat on the gatepost.\r\n";
-        let out = make_concept(body, &[text("type", "Field Note"), text("title", "Kestrel"), list("tags", &["birds"])], Some("human:ana"), "2026-12-15T06:00:00Z", None).unwrap();
+        let out = make_concept(body, &[text("type", "Field Note"), text("title", "Kestrel"), list("tags", &["birds"])], Some("human:ana"), "2026-12-15T06:00:00Z", None, false).unwrap();
         assert_eq!(
             out,
             "---\r\ntype: Field Note\r\ntitle: Kestrel\r\ntags: [birds]\r\ngenerated: { by: \"human:ana\", at: \"2026-12-15T06:00:00Z\" }\r\n---\r\n\r\n# Kestrel\r\n\r\nThe **kestrel** sat on the gatepost.\r\n"
@@ -565,20 +611,42 @@ mod tests {
     }
 
     #[test]
+    fn making_a_concept_can_record_verified_when_explicitly_requested() {
+        let body = "# Kestrel\r\n\r\nObserved at dusk.\r\n";
+        let out = make_concept(
+            body,
+            &[text("type", "Field Note"), text("title", "Kestrel")],
+            Some("jsmith"),
+            "2026-12-15T06:00:00Z",
+            None,
+            true,
+        )
+        .unwrap();
+        assert_eq!(
+            out,
+            "---\r\ntype: Field Note\r\ntitle: Kestrel\r\ngenerated: { by: \"human:jsmith\", at: \"2026-12-15T06:00:00Z\" }\r\nverified: { by: \"human:jsmith\", at: \"2026-12-15T06:00:00Z\" }\r\n---\r\n\r\n# Kestrel\r\n\r\nObserved at dusk.\r\n"
+        );
+        let f = fields(&out, NOW);
+        assert_eq!(f.tier, "human-reviewed");
+        assert_eq!(f.verified, vec![VerifiedEvent { by: "human:jsmith".into(), at: "2026-12-15T06:00:00Z".into(), current: true }]);
+        assert!(make_concept(body, &[text("type", "Field Note")], None, "2026-12-15T06:00:00Z", None, true).is_err());
+    }
+
+    #[test]
     fn a_note_that_opens_with_a_rule_is_plain_and_keeps_every_byte() {
         let note = "---\n\nMeeting notes\n---\n\nMore.\n";
         assert!(!fields(note, NOW).frontmatter);
-        let out = make_concept(note, &[text("type", "Meeting Notes")], None, "2026-01-01", None).unwrap();
+        let out = make_concept(note, &[text("type", "Meeting Notes")], None, "2026-01-01", None, false).unwrap();
         assert_eq!(out, format!("---\ntype: Meeting Notes\n---\n\n{note}"));
         let commented = "---\n# just a remark\n---\nbody\n";
-        assert!(make_concept(commented, &[text("type", "A")], None, "2026-01-01", None).unwrap().ends_with("---\nbody\n"));
+        assert!(make_concept(commented, &[text("type", "A")], None, "2026-01-01", None, false).unwrap().ends_with("---\nbody\n"));
     }
 
     #[test]
     fn making_a_concept_needs_a_type_and_refuses_a_concept() {
-        assert!(make_concept("x", &[text("title", "T")], None, "2026-01-01", None).is_err());
-        assert!(make_concept("---\ntype: A\n---\n", &[text("type", "B")], None, "2026-01-01", None).is_err());
-        let typed = make_concept("---\nx-a: 1\n---\nbody", &[text("type", "B")], None, "2026-01-01", None).unwrap();
+        assert!(make_concept("x", &[text("title", "T")], None, "2026-01-01", None, false).is_err());
+        assert!(make_concept("---\ntype: A\n---\n", &[text("type", "B")], None, "2026-01-01", None, false).is_err());
+        let typed = make_concept("---\nx-a: 1\n---\nbody", &[text("type", "B")], None, "2026-01-01", None, false).unwrap();
         assert_eq!(typed, "---\nx-a: 1\ntype: B\n---\nbody", "keys join an existing frontmatter, and no author means no generated");
     }
 
@@ -587,7 +655,7 @@ mod tests {
         let files = vec!["projects/Data Platform.md".to_string()];
         let within = Within { rel: "meetings/call.md", files: &files };
         let note = "Call\r\n\r\ntalked about [[Data Platform]]\r\n";
-        let out = make_concept(note, &[text("type", "Meeting Notes")], None, "2026-01-01", Some(within)).unwrap();
+        let out = make_concept(note, &[text("type", "Meeting Notes")], None, "2026-01-01", Some(within), false).unwrap();
         assert_eq!(out, "---\r\ntype: Meeting Notes\r\n---\r\n\r\nCall\r\n\r\ntalked about [Data Platform](../projects/Data%20Platform.md)\r\n");
     }
 

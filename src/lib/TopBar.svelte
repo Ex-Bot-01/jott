@@ -271,7 +271,7 @@
     <div class="menu card okf-menu" role="menu" data-testid="okf-menu">
       {#if onmakeokf}
         <button type="button" role="menuitem" class="flat" data-testid="okf-menu-fields" onclick={() => choose(onmakeokf)}>
-          <span>OKF fields…<small>Type, title, description and tags at the top. The text is not changed.</small></span>
+          <span>OKF fields…<small>Type, title, description, tags, generated and verified at the top. The text is not changed.</small></span>
         </button>
       {/if}
       {#if onokf}

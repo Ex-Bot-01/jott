@@ -39,11 +39,11 @@
     /** How many `[[wikilinks]]` the note has; OKF readers do not follow them. */
     wikilinks?: number
     onedit: (edits: FieldEdit[]) => void
-    /** `links`: also write the note's wikilinks as standard links. */
-    onmake: (edits: FieldEdit[], links: boolean) => void
+    /** `links`: also write the note's wikilinks as standard links. `verified`: also record `verified` by the person. */
+    onmake: (edits: FieldEdit[], links: boolean, verified: boolean, author: string) => void
     oncancelmake: () => void
-    onreview: () => void
-    onstamp: () => void
+    onreview: (reviewer?: string) => void
+    onstamp: (author?: string) => void
     ondismissstamp: () => void
     onreviewer: (name: string) => void
     onconvertlinks?: () => void
@@ -58,9 +58,22 @@
   let showCheck = $state(false)
   let form = $state({ type: '', title: '', description: '', tags: '', status: '', resource: '' })
   let convertLinks = $state(true)
+  let verifyOnMake = $state(false)
+  let reviewerDraft = $state('')
   let suggestStage = $state<'idle' | 'confirm' | 'working'>('idle')
   let suggestText = $state('')
   let suggestError = $state<string | null>(null)
+
+  $effect(() => {
+    reviewerDraft = reviewer
+  })
+
+  const cleanReviewer = $derived(reviewerDraft.trim().replace(/^human:/, '').trim())
+
+  function commitReviewer(): string {
+    if (cleanReviewer !== reviewer) onreviewer(cleanReviewer)
+    return cleanReviewer
+  }
 
   const TIER_WORD = {
     unverified: 'unverified',
@@ -79,6 +92,7 @@
     } else if (making) {
       form = { type: '', title: defaultTitle, description: '', tags: '', status: '', resource: '' }
       convertLinks = true
+      verifyOnMake = false
       suggestStage = 'idle'
       suggestError = null
     }
@@ -160,8 +174,45 @@
 
   function make() {
     if (form.type.trim() === '') return
-    onmake(changed(), wikilinks > 0 && convertLinks)
+    const who = commitReviewer()
+    if (verifyOnMake && who === '') return
+    onmake(changed(), wikilinks > 0 && convertLinks, verifyOnMake, who)
   }
+
+  function review() {
+    const who = commitReviewer()
+    if (who) onreview(who)
+    else if (!open) startEditing()
+  }
+
+  function stamp() {
+    const who = commitReviewer()
+    if (who) onstamp(who)
+  }
+
+  const tierSummary = $derived.by(() => {
+    if (!fields) return ''
+    const current = fields.verified.filter((v) => v.current)
+    const currentHumans = current.filter((v) => v.by.startsWith('human:'))
+    if (fields.tier === 'human-reviewed' && currentHumans.length > 0) {
+      const more = currentHumans.length > 1 ? ` (+${currentHumans.length - 1})` : ''
+      return `verified by ${currentHumans[0].by}${more}`
+    }
+    if (fields.tier === 'machine-confirmed' && current.length > 0) {
+      const more = current.length > 1 ? ` (+${current.length - 1})` : ''
+      const before = fields.reviewedBeforeChange ? ' · reviewed before the last change' : ''
+      return `machine-checked · ${current[0].by}${more}${before}`
+    }
+    return `${TIER_WORD[fields.tier]}${fields.reviewedBeforeChange ? ' · reviewed before the last change' : ''}`
+  })
+
+  const tierTitle = $derived.by(() => {
+    if (!fields) return ''
+    if (fields.verified.length === 0) return 'Not verified yet (no verified entries in frontmatter).'
+    return fields.verified
+      .map((v) => `${v.by} · ${v.at} (${v.current ? 'current' : 'before last change'})`)
+      .join('\n')
+  })
 
   const checkWord = $derived.by(() => {
     if (!fields) return ''
@@ -172,14 +223,15 @@
   })
 </script>
 
-{#snippet nameField()}
+{#snippet nameField(hint?: string)}
   <label class="field wide">
-    <span>Your name in OKF</span>
+    <span>Your name in OKF <small>{hint ?? 'used for generated and verified — written as human:<name>'}</small></span>
     <input
       data-testid="okf-reviewer"
-      placeholder="for example ana — written as human:ana"
-      value={reviewer}
-      onchange={(event) => onreviewer((event.currentTarget as HTMLInputElement).value.trim())}
+      placeholder="for example jsmith — written as human:jsmith"
+      value={reviewerDraft}
+      oninput={(event) => (reviewerDraft = (event.currentTarget as HTMLInputElement).value)}
+      onchange={() => commitReviewer()}
     />
   </label>
 {/snippet}
@@ -237,7 +289,27 @@
     {/if}
     <div class="grid">
       {@render formFields(true)}
-      {@render nameField()}
+      <div class="provenance wide" data-testid="okf-make-provenance">
+        {@render nameField('used for generated (created by) and verified — never guessed from your computer')}
+        <p class="note" data-testid="okf-make-generated-preview">
+          {#if cleanReviewer}
+            <code>generated</code>: <code>{'{'} by: "human:{cleanReviewer}", at: now {'}'}</code>
+          {:else}
+            <code>generated</code>: omitted while blank. Enter your name above to record <code>human:&lt;name&gt;</code>.
+          {/if}
+        </p>
+        <label class="tick">
+          <input type="checkbox" data-testid="okf-make-verify" bind:checked={verifyOnMake} />
+          <span>
+            Also mark as verified (<code>verified</code>){#if cleanReviewer} — writes <code>{'{'} by: "human:{cleanReviewer}", at: now {'}'}</code>{/if}.
+          </span>
+        </label>
+        {#if verifyOnMake && !cleanReviewer}
+          <p class="problem" data-testid="okf-make-verify-need-name">Enter your name above to record <code>verified: human:&lt;name&gt;</code>.</p>
+        {:else if !verifyOnMake}
+          <p class="note">Starts unverified (no <code>verified</code> entry). You can mark it verified anytime from the OKF bar.</p>
+        {/if}
+      </div>
       {#if wikilinks > 0}
         <label class="tick wide">
           <input type="checkbox" data-testid="okf-make-links" bind:checked={convertLinks} />
@@ -249,7 +321,7 @@
       {/if}
     </div>
     <div class="actions">
-      <button type="submit" class="primary" data-testid="okf-make-confirm" disabled={form.type.trim() === ''}>Make OKF concept</button>
+      <button type="submit" class="primary" data-testid="okf-make-confirm" disabled={form.type.trim() === '' || (verifyOnMake && cleanReviewer === '')}>Make OKF concept</button>
       <button type="button" onclick={oncancelmake}>Cancel</button>
     </div>
   </form>
@@ -259,8 +331,13 @@
       <span class="badge">OKF</span>
       <span class="kind" data-testid="okf-kind">{fields.type}</span>
       {#if fields.title}<span class="title">{fields.title}</span>{/if}
-      <span class="tier" data-tier={fields.tier} data-testid="okf-tier" title={fields.reviewedBeforeChange ? 'A person reviewed an earlier version; it changed since.' : ''}>
-        {TIER_WORD[fields.tier]}{fields.reviewedBeforeChange ? ' · reviewed before the last change' : ''}
+      {#if fields.generated}
+        <span class="meta" data-testid="okf-generated-summary" title="generated: {fields.generated.by} at {fields.generated.at}">
+          created by {fields.generated.by}
+        </span>
+      {/if}
+      <span class="tier" data-tier={fields.tier} data-testid="okf-tier" title={tierTitle}>
+        {tierSummary}
       </span>
       {#if fields.stale}
         <span class="warn" data-testid="okf-stale" title="stale_after: {fields.staleAfter}">stale</span>
@@ -297,10 +374,7 @@
           data-testid="okf-review"
           disabled={fields.check.errors.length > 0}
           title="Record that you read this and it is right (verified: human:you, now)"
-          onclick={() => {
-            if (reviewer) onreview()
-            else if (!open) startEditing()
-          }}>Mark reviewed</button>
+          onclick={review}>Mark verified</button>
         <button type="button" data-testid="okf-edit" aria-expanded={open} onclick={startEditing}>{open ? 'Close' : 'Edit fields'}</button>
       {/if}
     </div>
@@ -314,9 +388,9 @@
 
     {#if offerStamp && !readonly}
       <div class="row offer" data-testid="okf-stamp-offer">
-        <span>You changed this concept. Record yourself as who changed it last{reviewer ? ` (human:${reviewer})` : ''}? A review older than this change then stops counting.</span>
+        <span>You changed this concept. Record yourself as who changed it last{cleanReviewer ? ` (human:${cleanReviewer})` : ''}? A review older than this change then stops counting.</span>
         {#if !reviewer}{@render nameField()}{/if}
-        <button type="button" class="primary" data-testid="okf-stamp" disabled={!reviewer} onclick={onstamp}>Record</button>
+        <button type="button" class="primary" data-testid="okf-stamp" disabled={!cleanReviewer} onclick={stamp}>Record</button>
         <button type="button" data-testid="okf-stamp-dismiss" onclick={ondismissstamp}>Not now</button>
       </div>
     {/if}
@@ -324,7 +398,58 @@
     {#if open}
       <form class="grid" onsubmit={(event) => (event.preventDefault(), apply())}>
         {@render formFields(true)}
-        {@render nameField()}
+        <div class="provenance wide" data-testid="okf-provenance">
+          {@render nameField()}
+          <div class="prov-row">
+            <div class="prov-info">
+              <span class="prov-label"><code>generated</code> <small>created / last changed by</small></span>
+              <span class="prov-val" data-testid="okf-generated">
+                {#if fields.generated}
+                  <strong>{fields.generated.by}</strong>
+                  <span class="stamp">{fields.generated.at}</span>
+                {:else}
+                  <span class="empty">Not recorded</span>
+                {/if}
+              </span>
+            </div>
+            {#if !readonly}
+              <button
+                type="button"
+                data-testid="okf-stamp-inline"
+                disabled={!cleanReviewer}
+                title={cleanReviewer ? `Write generated: { by: "human:${cleanReviewer}", at: now }. Reviews older than this change become history.` : 'Enter your name above first'}
+                onclick={stamp}>Update generated</button>
+            {/if}
+          </div>
+          <div class="prov-row">
+            <div class="prov-info">
+              <span class="prov-label"><code>verified</code> <small>who verified this concept</small></span>
+              {#if fields.verified.length > 0}
+                <ul class="events" data-testid="okf-verified-list">
+                  {#each fields.verified as v, idx (`${v.by}:${v.at}:${idx}`)}
+                    <li data-testid="okf-verified-item" data-current={v.current ? 'true' : 'false'}>
+                      <strong>{v.by}</strong>
+                      <span class="stamp">{v.at}</span>
+                      <span class="ev-state" data-current={v.current ? 'true' : 'false'}>
+                        {v.current ? 'current' : 'before last change'}
+                      </span>
+                    </li>
+                  {/each}
+                </ul>
+              {:else}
+                <span class="empty" data-testid="okf-verified-empty">Not verified yet</span>
+              {/if}
+            </div>
+            {#if !readonly}
+              <button
+                type="button"
+                data-testid="okf-review-inline"
+                disabled={!cleanReviewer || fields.check.errors.length > 0}
+                title={cleanReviewer ? `Append verified: { by: "human:${cleanReviewer}", at: now } and keep earlier entries as history.` : 'Enter your name above first'}
+                onclick={review}>Mark verified</button>
+            {/if}
+          </div>
+        </div>
         {#if fields.otherKeys.length > 0}
           <p class="kept wide">Also in the frontmatter, kept as written: {fields.otherKeys.join(', ')}.</p>
         {/if}
@@ -372,6 +497,77 @@
   }
   .title {
     color: var(--muted);
+  }
+  .meta {
+    color: var(--muted);
+    font-size: 11.5px;
+  }
+  .provenance {
+    display: grid;
+    gap: 8px;
+    padding: 8px 10px;
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    background: color-mix(in srgb, var(--surface) 75%, var(--paper));
+  }
+  .prov-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 8px;
+    padding-top: 6px;
+    border-top: 1px dashed var(--line);
+  }
+  .prov-info {
+    display: grid;
+    gap: 4px;
+    min-width: 0;
+  }
+  .prov-label {
+    color: var(--muted);
+  }
+  .prov-label small {
+    color: var(--faint);
+  }
+  .prov-val {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 6px;
+  }
+  .events {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: grid;
+    gap: 3px;
+  }
+  .events li {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 6px;
+  }
+  .stamp {
+    color: var(--muted);
+    font-family: var(--mono, ui-monospace, monospace);
+    font-size: 11.5px;
+  }
+  .empty {
+    color: var(--faint);
+    font-style: italic;
+  }
+  .ev-state {
+    padding: 0 6px;
+    border-radius: 999px;
+    font-size: 11px;
+    border: 1px solid var(--line-strong);
+    color: var(--muted);
+  }
+  .ev-state[data-current='true'] {
+    border-color: color-mix(in srgb, #2f8f5b 60%, transparent);
+    color: #2f8f5b;
   }
   .tier {
     padding: 1px 7px;

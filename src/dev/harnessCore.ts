@@ -30,7 +30,7 @@ import type {
 } from '../lib/ipc'
 import { localDay } from '../lib/today'
 import type { FieldEdit } from '../lib/ipc'
-import { fakeMakeConcept, fakeOkfFields, fakeRender, fakeSetFields, fakeStampGenerated } from './fakeEditor'
+import { fakeMakeConcept, fakeOkfFields, fakeRender, fakeSetFields, fakeStampGenerated, fakeVerify } from './fakeEditor'
 import { bus, fixtureVault, listing, scenarioFrom, vault, type Scenario } from './harnessState'
 
 const scenario: Scenario = scenarioFrom(typeof location === 'undefined' ? '' : location.search)
@@ -763,7 +763,7 @@ export async function invoke<T>(cmd: string, args: Record<string, unknown> = {})
       }
       case 'okf_verify': {
         const at = new Date().toISOString().replace(/\.\d+Z$/, 'Z')
-        return String(args.text).replace(/\n---\n/, `\nverified: { by: "human:${String(args.reviewer).trim()}", at: "${at}" }\n---\n`)
+        return fakeVerify(String(args.text), String(args.reviewer), at)
       }
       case 'okf_cancel':
         return false
@@ -774,7 +774,13 @@ export async function invoke<T>(cmd: string, args: Record<string, unknown> = {})
       case 'okf_set_fields':
         return fakeSetFields(String(args.text ?? ''), args.edits as FieldEdit[])
       case 'okf_make_concept':
-        return fakeMakeConcept(String(args.text ?? ''), args.edits as FieldEdit[], (args.author as string | null) ?? null, new Date().toISOString().replace(/\.\d+Z$/, 'Z'))
+        return fakeMakeConcept(
+          String(args.text ?? ''),
+          args.edits as FieldEdit[],
+          (args.author as string | null) ?? null,
+          new Date().toISOString().replace(/\.\d+Z$/, 'Z'),
+          Boolean(args.verified),
+        )
       case 'okf_stamp_generated':
         return fakeStampGenerated(String(args.text ?? ''), String(args.author ?? ''), new Date().toISOString().replace(/\.\d+Z$/, 'Z'))
       case 'okf_accept': {

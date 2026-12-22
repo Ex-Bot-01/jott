@@ -852,6 +852,10 @@ export interface OkfEvent {
   at: string
 }
 
+export interface OkfVerifiedEvent extends OkfEvent {
+  current: boolean
+}
+
 export type TrustTier = 'unverified' | 'machine-confirmed' | 'human-reviewed'
 
 export interface OkfSourceRef {
@@ -873,7 +877,7 @@ export interface OkfFields {
   staleAfter: string | null
   sources: OkfSourceRef[]
   generated: OkfEvent | null
-  verified: OkfEvent[]
+  verified: OkfVerifiedEvent[]
   tier: TrustTier
   reviewedBeforeChange: boolean
   stale: boolean
@@ -891,8 +895,14 @@ export interface FieldEdit {
 export const okfFields = (text: string) => invoke<OkfFields>('okf_fields', { text })
 /** Each answers the note's new text and writes nothing: the editor takes it like typing and saves it as usual. */
 export const okfSetFields = (text: string, edits: FieldEdit[]) => invoke<string>('okf_set_fields', { text, edits })
-export const okfMakeConcept = (text: string, edits: FieldEdit[], author: string | null, rel: string | null = null, files: string[] = []) =>
-  invoke<string>('okf_make_concept', { text, edits, author, rel, files })
+export const okfMakeConcept = (
+  text: string,
+  edits: FieldEdit[],
+  author: string | null,
+  rel: string | null = null,
+  files: string[] = [],
+  verified = false,
+) => invoke<string>('okf_make_concept', { text, edits, author, rel, files, verified })
 export const okfStampGenerated = (text: string, author: string) => invoke<string>('okf_stamp_generated', { text, author })
 
 /** The text to save when the person accepts a converted note: their review is recorded only when `reviewer` is given,

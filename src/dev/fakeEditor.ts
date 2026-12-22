@@ -2,7 +2,7 @@
 // They are deliberately small: enough markdown to see the reading view's layout and enough frontmatter to drive the
 // OKF panel. The real behaviour is core's, tested there (`render.rs`, `chat/okf_fields.rs`).
 
-import type { FieldEdit, OkfFields, Rendered } from '../lib/ipc'
+import type { FieldEdit, OkfEvent, OkfFields, OkfVerifiedEvent, Rendered } from '../lib/ipc'
 
 const escape = (text: string) => text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
 
@@ -146,11 +146,105 @@ function parseSources(text: string): OkfFields['sources'] {
   return out
 }
 
+function parseInlineEvent(raw: string): OkfEvent | null {
+  const byMatch = /\bby:\s*(?:"([^"]+)"|'([^']+)'|([^,}\s]+))/.exec(raw)
+  const atMatch = /\bat:\s*(?:"([^"]+)"|'([^']+)'|([^,}\s]+))/.exec(raw)
+  const by = (byMatch?.[1] ?? byMatch?.[2] ?? byMatch?.[3] ?? '').trim()
+  const at = (atMatch?.[1] ?? atMatch?.[2] ?? atMatch?.[3] ?? '').trim()
+  return by && at ? { by, at } : null
+}
+
+function parseGenerated(text: string): OkfEvent | null {
+  const lines = text.replace(/\r\n/g, '\n').split('\n')
+  const start = bodyStart(lines)
+  if (start === 0) return null
+  const frontLines = lines.slice(1, start - 1)
+  const idx = frontLines.findIndex((l) => /^generated:/.test(l))
+  if (idx < 0) return null
+  const inlineVal = frontLines[idx].slice('generated:'.length).trim()
+  if (inlineVal) return parseInlineEvent(inlineVal)
+  let by = ''
+  let at = ''
+  for (let i = idx + 1; i < frontLines.length && /^\s/.test(frontLines[i]); i++) {
+    const kv = /^\s+(by|at):\s*(.*)$/.exec(frontLines[i])
+    if (kv?.[1] === 'by') by = unquote(kv[2]) ?? ''
+    if (kv?.[1] === 'at') at = unquote(kv[2]) ?? ''
+  }
+  return by && at ? { by, at } : null
+}
+
+function parseVerifiedRaw(text: string): OkfEvent[] {
+  const lines = text.replace(/\r\n/g, '\n').split('\n')
+  const start = bodyStart(lines)
+  if (start === 0) return []
+  const frontLines = lines.slice(1, start - 1)
+  const idx = frontLines.findIndex((l) => /^verified:/.test(l))
+  if (idx < 0) return []
+  const inlineVal = frontLines[idx].slice('verified:'.length).trim()
+  if (inlineVal) {
+    if (inlineVal.startsWith('[')) {
+      const out: OkfEvent[] = []
+      for (const m of inlineVal.matchAll(/\{[^}]+\}/g)) {
+        const ev = parseInlineEvent(m[0])
+        if (ev) out.push(ev)
+      }
+      return out
+    }
+    const single = parseInlineEvent(inlineVal)
+    return single ? [single] : []
+  }
+  const out: OkfEvent[] = []
+  let cur: { by: string; at: string } | null = null
+  const flush = () => {
+    if (cur?.by && cur.at) out.push({ by: cur.by, at: cur.at })
+    cur = null
+  }
+  for (let i = idx + 1; i < frontLines.length && /^\s/.test(frontLines[i]); i++) {
+    const l = frontLines[i]
+    if (/^\s*-\s/.test(l)) {
+      flush()
+      const inlineEv = parseInlineEvent(l)
+      if (inlineEv) {
+        out.push(inlineEv)
+      } else {
+        cur = { by: '', at: '' }
+        const kv = /^\s*-\s+(by|at):\s*(.*)$/.exec(l)
+        if (kv?.[1] === 'by') cur.by = unquote(kv[2]) ?? ''
+        if (kv?.[1] === 'at') cur.at = unquote(kv[2]) ?? ''
+      }
+    } else if (cur) {
+      const kv = /^\s+(by|at):\s*(.*)$/.exec(l)
+      if (kv?.[1] === 'by') cur.by = unquote(kv[2]) ?? ''
+      if (kv?.[1] === 'at') cur.at = unquote(kv[2]) ?? ''
+    }
+  }
+  flush()
+  return out
+}
+
+function parseTimeMs(text: string): number | null {
+  const ms = Date.parse(text.trim())
+  return Number.isNaN(ms) ? null : ms
+}
+
 export function fakeOkfFields(text: string): OkfFields {
   const front = parseFront(text)
   const kind = unquote(front?.get('type'))
   const tags = (front?.get('tags') ?? '').replace(/^\[|\]$/g, '').split(',').map((t) => t.trim()).filter(Boolean)
-  const verified = /human:/.test(front?.get('verified') ?? '')
+  const generated = parseGenerated(text)
+  const changedMs = generated ? parseTimeMs(generated.at) : null
+  const verified: OkfVerifiedEvent[] = parseVerifiedRaw(text).map((ev) => {
+    if (!generated) return { ...ev, current: true }
+    const atMs = parseTimeMs(ev.at)
+    return { ...ev, current: changedMs !== null && atMs !== null && atMs >= changedMs }
+  })
+  const isHuman = (e: OkfVerifiedEvent) => e.by.startsWith('human:')
+  const tier = verified.some((e) => e.current && isHuman(e))
+    ? 'human-reviewed'
+    : verified.some((e) => e.current)
+      ? 'machine-confirmed'
+      : 'unverified'
+  const reviewedBeforeChange = tier !== 'human-reviewed' && verified.some(isHuman)
   return {
     frontmatter: front !== null,
     concept: kind !== null,
@@ -162,10 +256,10 @@ export function fakeOkfFields(text: string): OkfFields {
     resource: unquote(front?.get('resource')),
     staleAfter: unquote(front?.get('stale_after')),
     sources: parseSources(text),
-    generated: null,
-    verified: [],
-    tier: verified ? 'human-reviewed' : 'unverified',
-    reviewedBeforeChange: false,
+    generated,
+    verified,
+    tier,
+    reviewedBeforeChange,
     stale: false,
     otherKeys: [...(front?.keys() ?? [])].filter((k) => !['type', 'title', 'description', 'tags', 'status', 'resource', 'stale_after', 'generated', 'verified'].includes(k)),
     check: { errors: front !== null && kind === null ? ['The frontmatter has no `type`.'] : [], warnings: [] },
@@ -191,10 +285,39 @@ export function fakeSetFields(text: string, edits: FieldEdit[]): string {
   return ['---', ...front, '---', ...lines.slice(end + 1)].join('\n')
 }
 
-export function fakeMakeConcept(text: string, edits: FieldEdit[], author: string | null, at: string): string {
+export function fakeMakeConcept(text: string, edits: FieldEdit[], author: string | null, at: string, verified = false): string {
+  const clean = author?.trim().replace(/^human:/, '').trim() || ''
+  if (verified && !clean) throw { kind: 'malformed', message: 'Say who verified the note: OKF records the person as human:<name>.' }
   const front = edits.map(line).filter((l): l is string => l !== null)
-  if (author) front.push(`generated: { by: "human:${author.replace(/^human:/, '')}", at: "${at}" }`)
+  if (clean) front.push(`generated: { by: "human:${clean}", at: "${at}" }`)
+  if (verified && clean) front.push(`verified: { by: "human:${clean}", at: "${at}" }`)
   return `---\n${front.join('\n')}\n---\n\n${text}`
+}
+
+export function fakeVerify(text: string, reviewer: string, at: string): string {
+  const clean = reviewer.trim().replace(/^human:/, '').trim()
+  const event = `{ by: "human:${clean}", at: "${at}" }`
+  const lines = text.replace(/\r\n/g, '\n').split('\n')
+  const end = lines.indexOf('---', 1)
+  if (lines[0] !== '---' || end < 0) throw { kind: 'malformed', message: 'This note has no frontmatter yet.' }
+  const front = lines.slice(1, end)
+  const idx = front.findIndex((l) => /^verified:/.test(l))
+  if (idx < 0) {
+    front.push(`verified: ${event}`)
+  } else {
+    const inlineVal = front[idx].slice('verified:'.length).trim()
+    if (inlineVal.startsWith('{')) {
+      front.splice(idx, 1, 'verified:', `  - ${inlineVal}`, `  - ${event}`)
+    } else if (inlineVal.startsWith('[') && inlineVal.endsWith(']')) {
+      const inner = inlineVal.slice(1, -1).trim()
+      front[idx] = `verified: [${inner ? `${inner}, ` : ''}${event}]`
+    } else {
+      let last = idx
+      while (last + 1 < front.length && /^\s/.test(front[last + 1])) last++
+      front.splice(last + 1, 0, `  - ${event}`)
+    }
+  }
+  return ['---', ...front, '---', ...lines.slice(end + 1)].join('\n')
 }
 
 export function fakeStampGenerated(text: string, author: string, at: string): string {

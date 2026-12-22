@@ -812,7 +812,7 @@ vi.mock('@tauri-apps/api/core', () => ({
       case 'okf_verify': {
         const { text, reviewer } = args as { text: string; reviewer: string }
         chatStub.okf.push({ verify: reviewer })
-        return Promise.resolve(text.replace(/\n---\n/, `\nverified: { by: "human:${reviewer}", at: "2026-12-08T12:00:00Z" }\n---\n`))
+        return import('./dev/fakeEditor').then((fake) => fake.fakeVerify(text, reviewer, '2026-12-08T12:00:00Z'))
       }
       case 'okf_accept': {
         const { text, reviewer } = args as { text: string; original: string; reviewer: string | null }
@@ -924,13 +924,13 @@ vi.mock('@tauri-apps/api/core', () => ({
       case 'okf_set_fields':
       case 'okf_make_concept':
       case 'okf_stamp_generated': {
-        const a = args as { text: string; edits: import('./lib/ipc').FieldEdit[]; author: string | null }
+        const a = args as { text: string; edits: import('./lib/ipc').FieldEdit[]; author: string | null; verified?: boolean }
         editorStub.calls.push({ cmd, args: { ...a } })
         return import('./dev/fakeEditor').then((fake) => {
           if (cmd === 'render_markdown') return fake.fakeRender(a.text)
           if (cmd === 'okf_fields') return fake.fakeOkfFields(a.text)
           if (cmd === 'okf_set_fields') return fake.fakeSetFields(a.text, a.edits)
-          if (cmd === 'okf_make_concept') return fake.fakeMakeConcept(a.text, a.edits, a.author, '2026-12-15T06:00:00Z')
+          if (cmd === 'okf_make_concept') return fake.fakeMakeConcept(a.text, a.edits, a.author, '2026-12-15T06:00:00Z', Boolean(a.verified))
           return fake.fakeStampGenerated(a.text, a.author ?? '', '2026-12-15T07:00:00Z')
         })
       }
@@ -5073,6 +5073,84 @@ describe('the window mounts', () => {
       expect(buffer(), 'the person is recorded as who changed it last').toContain('generated: { by: "human:ana", at: "2026-12-15T07:00:00Z" }')
       // The stamp is a change like any other; it saves the usual way.
       await vi.waitFor(() => expect(q('save-word')?.dataset.phase).toBe('saved'), { timeout: 4000 })
+      expect(errors).toEqual([])
+    }, 15000)
+
+    it('lets OKF fields record verified when making a concept and shows generated and verified history on existing concepts', async () => {
+      scenario.current = 'vault'
+      localStorage.removeItem('jott.okfReviewer')
+      hashedNotes.set('plain.md', '# Policy\n\nExpense limit is 100 EUR.\n')
+      hashedNotes.set(
+        'existing.md',
+        [
+          '---',
+          'type: Metric',
+          'title: Net Revenue',
+          'generated: { by: reference_agent/gemini-2.5-pro, at: "2026-09-02T10:00:00Z" }',
+          'verified:',
+          '  - { by: "human:jsmith", at: "2026-08-25T09:00:00Z" }',
+          '  - { by: "process:finance-nightly", at: "2026-09-03T02:00:00Z" }',
+          '---',
+          '',
+          '# Net Revenue',
+          '',
+        ].join('\n'),
+      )
+      extraNodes.list = [
+        { rel: 'plain.md', kind: 'Note', size: 35, mtimeMs: 1_700_000_000_000, state: 'Embedded' },
+        { rel: 'existing.md', kind: 'Note', size: 220, mtimeMs: 1_700_000_000_000, state: 'Embedded' },
+      ]
+      const { errors } = await start()
+
+      // 1. Plain note: OKF -> OKF fields shows generated preview & optional verified tick (requires a name when ticked).
+      await openFromTree('plain.md')
+      q('convert-okf')!.click()
+      await vi.waitFor(() => expect(q('okf-menu-fields')).not.toBeNull())
+      q('okf-menu-fields')!.click()
+      await vi.waitFor(() => expect(q('okf-make')).not.toBeNull())
+      const type = q('okf-type') as HTMLInputElement
+      type.value = 'Policy'
+      type.dispatchEvent(new Event('input', { bubbles: true }))
+      const verifyBox = q('okf-make-verify') as HTMLInputElement
+      verifyBox.checked = true
+      verifyBox.dispatchEvent(new Event('change', { bubbles: true }))
+      mounted?.flush()
+      expect((q('okf-make-confirm') as HTMLButtonElement).disabled, 'cannot mark verified without a name').toBe(true)
+      const who = q('okf-reviewer') as HTMLInputElement
+      who.value = 'jsmith'
+      who.dispatchEvent(new Event('input', { bubbles: true }))
+      mounted?.flush()
+      expect((q('okf-make-confirm') as HTMLButtonElement).disabled).toBe(false)
+      q('okf-make-confirm')!.click()
+      await vi.waitFor(() => expect(buffer()).toContain('verified: { by: "human:jsmith", at: "2026-12-15T06:00:00Z" }'))
+      expect(buffer()).toContain('generated: { by: "human:jsmith", at: "2026-12-15T06:00:00Z" }')
+      await vi.waitFor(() => expect(q('okf-generated-summary')?.textContent).toContain('human:jsmith'))
+      expect(q('okf-tier')?.textContent).toContain('human:jsmith')
+
+      // 2. Existing concept: OKF -> OKF fields opens provenance showing generated + current and historical verified entries.
+      await openFromTree('existing.md')
+      await vi.waitFor(() => expect(q('okf-generated-summary')?.textContent).toContain('reference_agent/gemini-2.5-pro'))
+      expect(q('okf-tier')?.textContent).toContain('process:finance-nightly')
+      expect(q('okf-tier')?.textContent).toContain('reviewed before the last change')
+      q('convert-okf')!.click()
+      await vi.waitFor(() => expect(q('okf-menu-fields')).not.toBeNull())
+      q('okf-menu-fields')!.click()
+      await vi.waitFor(() => expect(q('okf-provenance')).not.toBeNull())
+      expect(q('okf-generated')?.textContent).toContain('reference_agent/gemini-2.5-pro')
+      expect(q('okf-generated')?.textContent).toContain('2026-09-02T10:00:00Z')
+      const items = [...document.querySelectorAll('[data-testid="okf-verified-item"]')] as HTMLElement[]
+      expect(items).toHaveLength(2)
+      expect(items[0].textContent).toContain('human:jsmith')
+      expect(items[0].dataset.current).toBe('false')
+      expect(items[1].textContent).toContain('process:finance-nightly')
+      expect(items[1].dataset.current).toBe('true')
+
+      // Adding a fresh human verification keeps earlier entries as history and promotes the concept to human-reviewed.
+      q('okf-review-inline')!.click()
+      await vi.waitFor(() => expect(document.querySelectorAll('[data-testid="okf-verified-item"]')).toHaveLength(3))
+      expect(buffer()).toContain('human:jsmith')
+      expect(buffer()).toContain('process:finance-nightly')
+      expect(q('okf-tier')?.dataset.tier).toBe('human-reviewed')
       expect(errors).toEqual([])
     }, 15000)
   })

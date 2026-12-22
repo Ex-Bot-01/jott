@@ -498,10 +498,11 @@
   /** Every file in the folder, for resolving `[[wikilinks]]`. */
   const linkFiles = () => notes.filter((n) => n.kind !== 'Folder').map((n) => n.rel)
 
-  async function okfMake(edits: FieldEdit[], links: boolean) {
+  async function okfMake(edits: FieldEdit[], links: boolean, verified: boolean, author?: string) {
     if (!view) return
+    const who = (author ?? reviewer).trim()
     try {
-      applyText(await okfMakeConcept(view.state.doc.toString(), edits, reviewer || null, links ? rel : null, links ? linkFiles() : []))
+      applyText(await okfMakeConcept(view.state.doc.toString(), edits, who || null, links ? rel : null, links ? linkFiles() : [], verified))
       changedSinceStamp = false
       onmakingdone?.()
       void refreshDerived()
@@ -535,27 +536,31 @@
 
   const okfSuggest = () => okfSuggestFields(rel ?? '', view?.state.doc.toString() ?? '')
 
-  async function okfReview() {
+  async function okfReview(who?: string) {
     if (!view) return
-    if (!reviewer) {
+    const name = (who ?? reviewer).trim()
+    if (!name) {
       onerror?.('Give your name in OKF first: Edit fields → Your name in OKF.')
       return
     }
     try {
-      applyText(await okfVerify(view.state.doc.toString(), reviewer))
+      applyText(await okfVerify(view.state.doc.toString(), name))
       changedSinceStamp = false
       offerStamp = false
+      void refreshDerived()
     } catch (error) {
       onerror?.(failure(error))
     }
   }
 
-  async function okfStamp() {
-    if (!view || !reviewer) return
+  async function okfStamp(who?: string) {
+    const name = (who ?? reviewer).trim()
+    if (!view || !name) return
     try {
-      applyText(await okfStampGenerated(view.state.doc.toString(), reviewer))
+      applyText(await okfStampGenerated(view.state.doc.toString(), name))
       changedSinceStamp = false
       offerStamp = false
+      void refreshDerived()
     } catch (error) {
       onerror?.(failure(error))
     }
@@ -1374,7 +1379,7 @@
         {offerStamp}
         wikilinks={wikilinkCount}
         onedit={(edits) => void okfEdit(edits)}
-        onmake={(edits, links) => void okfMake(edits, links)}
+        onmake={(edits, links, verified, author) => void okfMake(edits, links, verified, author)}
         oncancelmake={() => onmakingdone?.()}
         onconvertlinks={() => void okfLinks()}
         onsource={(resource) => {
@@ -1383,8 +1388,8 @@
         }}
         onsuggestprepare={okfSuggestPrepare}
         onsuggest={okfSuggest}
-        onreview={() => void okfReview()}
-        onstamp={() => void okfStamp()}
+        onreview={(who) => void okfReview(who)}
+        onstamp={(who) => void okfStamp(who)}
         ondismissstamp={() => {
           offerStamp = false
           stampDismissed = true
