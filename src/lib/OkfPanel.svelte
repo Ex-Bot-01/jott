@@ -23,6 +23,7 @@
     ondismissstamp,
     onreviewer,
     onconvertlinks = () => {},
+    onsource = null,
     onsuggestprepare = null,
     onsuggest = null,
   }: {
@@ -46,6 +47,8 @@
     ondismissstamp: () => void
     onreviewer: (name: string) => void
     onconvertlinks?: () => void
+    /** Open an OKF `sources[].resource` entry (such as an archived original in `references/originals/`). */
+    onsource?: ((resource: string) => void) | null
     /** The sentence that says where the note goes for a suggestion; throws when no chat model is set up. */
     onsuggestprepare?: (() => Promise<string>) | null
     onsuggest?: (() => Promise<OkfSuggestion>) | null
@@ -271,6 +274,17 @@
         title="What Jott's OKF check found in this note"
         disabled={fields.check.errors.length + fields.check.warnings.length === 0}
         onclick={() => (showCheck = !showCheck)}>{checkWord}</button>
+      {#if onsource && (fields.sources?.length ?? 0) > 0}
+        {#each fields.sources as src, idx (`${src.resource}:${idx}`)}
+          <button
+            type="button"
+            class="chip"
+            data-testid="okf-source-link"
+            title="Open original source ({src.resource})"
+            onclick={() => onsource(src.resource)}
+          >source: {src.title || src.id || src.resource.split('/').pop() || src.resource}</button>
+        {/each}
+      {/if}
       <span class="grow"></span>
       {#if !readonly}
         {#if wikilinks > 0}

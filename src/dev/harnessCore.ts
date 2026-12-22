@@ -742,11 +742,23 @@ export async function invoke<T>(cmd: string, args: Record<string, unknown> = {})
         const at = new Date().toISOString().replace(/\.\d+Z$/, 'Z')
         // Like a small model would: the first line goes missing, so the review has something to mark.
         const kept = body.trim().split('\n').slice(1).join('\n')
+        const stem = String(args.rel ?? 'note.md')
+          .split('/')
+          .pop()!
+          .replace(/\.md$/i, '')
+          .toLowerCase()
+          .replace(/[^a-z0-9]+/g, '-')
+          .replace(/^-|-$/g, '') || 'note'
+        const targetBundle = String(args.bundle ?? '').trim() || (fakeBundles()[0]?.rel ?? 'knowledge')
+        const suggestedPath = `notes/${stem}.md`
         return {
           text: `---\ntype: Note\ntitle: "${title}"\ndescription: ${title}, converted in the harness.\ntags: [harness]\ngenerated: { by: "jott/${fakeChat.status.settings.model}", at: "${at}" }\n---\n\n${kept}\n`,
           model: fakeChat.status.settings.model,
           cut: false,
           check: { errors: [], warnings: [] },
+          suggestedBundle: targetBundle,
+          suggestedPath,
+          mergesExisting: Boolean(vault.find(`${targetBundle}/${suggestedPath}`)),
         }
       }
       case 'okf_verify': {
@@ -863,6 +875,184 @@ export async function invoke<T>(cmd: string, args: Record<string, unknown> = {})
           written.push(target)
         }
         return { concepts: written, originals: [], indexes: [`${accepted.bundle}/index.md`] }
+      }
+      case 'okf_bundle_concepts': {
+        const bundleRel = String(args.bundle ?? '').replace(/^\/+|\/+$/g, '')
+        return vault.files
+          .filter(
+            (f) =>
+              f.kind === 'Note' &&
+              f.rel.startsWith(`${bundleRel}/`) &&
+              !f.rel.startsWith(`${bundleRel}/references/`) &&
+              !/\/(index|log)\.md$/i.test(f.rel),
+          )
+          .flatMap((f) => {
+            const parsed = fakeOkfFields(f.text)
+            if (!parsed.concept) return []
+            return [
+              {
+                path: f.rel.slice(bundleRel.length + 1),
+                type: parsed.type ?? 'Note',
+                title: parsed.title ?? displayTitle(f.rel),
+                description: parsed.description ?? '',
+              },
+            ]
+          })
+      }
+      case 'okf_file_into_bundle': {
+        const req = args.request as {
+          sourceRel: string
+          original: string
+          bundle: string
+          conceptPath: string
+          text: string
+          reviewer?: string | null
+          allowOverwrite?: boolean
+          archiveOriginal?: boolean
+        }
+        const bundleRel = req.bundle.trim().replace(/^\/+|\/+$/g, '') || 'knowledge'
+        if (!vault.find(`${bundleRel}/index.md`)) {
+          if (!vault.find(bundleRel)) putFolder(bundleRel)
+          putNote(`${bundleRel}/index.md`, `---\nokf_version: "0.3"\ntitle: "Knowledge"\ndescription: "Knowledge base."\n---\n\n# Knowledge\n`)
+          putNote(`${bundleRel}/log.md`, `# Bundle history\n`)
+        }
+        const sub = req.conceptPath.replace(/^\/+/, '').endsWith('.md') ? req.conceptPath.replace(/^\/+/, '') : `${req.conceptPath.replace(/^\/+/, '')}.md`
+        const target = `${bundleRel}/${sub}`
+        const existingTarget = vault.find(target)
+        const merged = Boolean(existingTarget && target !== req.sourceRel)
+        if (merged && !req.allowOverwrite) throw `${target} already exists in the bundle.`
+        const ensureFolders = (fullRel: string) => {
+          const parts = fullRel.split('/').slice(0, -1)
+          for (let i = 1; i <= parts.length; i++) {
+            const dir = parts.slice(0, i).join('/')
+            if (dir && !vault.find(dir)) putFolder(dir)
+          }
+        }
+        let finalText = req.text
+        if (req.reviewer?.trim()) {
+          const at = new Date().toISOString().replace(/\.\d+Z$/, 'Z')
+          finalText = finalText.replace(/\n---\n/, `\nverified: { by: "human:${req.reviewer.trim()}", at: "${at}" }\n---\n`)
+        }
+        let archivedTo: string | null = null
+        if (req.archiveOriginal !== false && req.sourceRel !== target) {
+          const slug = req.sourceRel.replace(/\.md$/i, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'note'
+          archivedTo = `${bundleRel}/references/originals/${slug}.md.txt`
+          ensureFolders(archivedTo)
+          const srcTitle = displayTitle(req.sourceRel)
+          finalText = finalText.replace(
+            /\ngenerated:/,
+            `\nsources:\n  - id: "${slug}"\n    title: "${srcTitle}"\n    resource: "/references/originals/${slug}.md.txt"\ngenerated:`,
+          )
+          vault.files = vault.files.filter((f) => f.rel !== req.sourceRel)
+          vault.files.push({
+            rel: archivedTo,
+            kind: 'Attachment',
+            size: req.original.length,
+            mtimeMs: Date.now(),
+            state: null,
+            text: req.original,
+            diskText: req.original,
+            diskMtime: Date.now(),
+          })
+        }
+        ensureFolders(target)
+        putNote(target, finalText)
+        return {
+          conceptRel: target,
+          bundle: bundleRel,
+          archivedTo,
+          merged,
+          relinked: [],
+          ambiguousLinks: [],
+          indexes: [`${bundleRel}/index.md`],
+        }
+      }
+      case 'okf_loose_notes': {
+        const bundles = fakeBundles().map((b) => b.rel).filter(Boolean)
+        const today = localDay(new Date())
+        return vault.files
+          .filter((f) => f.kind === 'Note' && f.rel.endsWith('.md') && !bundles.some((b) => f.rel.startsWith(`${b}/`)))
+          .map((f) => {
+            const parsed = fakeOkfFields(f.text)
+            return {
+              rel: f.rel,
+              title: parsed.title ?? displayTitle(f.rel),
+              words: f.text.split(/\s+/).filter(Boolean).length,
+              isConcept: parsed.concept,
+              isTodayDaily: f.rel === `daily/${today}.md` || f.rel.startsWith(`daily/${today}-`),
+            }
+          })
+      }
+      case 'okf_cluster_propose': {
+        const request = args.request as { bundle: string; rels: string[] }
+        const bundleRel = request.bundle.trim().replace(/^\/+|\/+$/g, '') || 'knowledge'
+        const at = new Date().toISOString().replace(/\.\d+Z$/, 'Z')
+        const model = fakeChat.status.settings.model
+        const concepts = request.rels.map((r) => {
+          const slug = r.replace(/\.md$/i, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'note'
+          const title = displayTitle(r)
+          const path = `notes/${slug}.md`
+          return {
+            path,
+            title,
+            sourceRels: [r],
+            text: `---\ntype: "Note"\ntitle: "${title}"\ndescription: "${title}, clustered in the harness."\ntags: ["harness"]\nsources:\n  - id: "${slug}"\n    title: "${title}"\n    resource: "/references/originals/${slug}.md.txt"\ngenerated: { by: "jott/${model}", at: "${at}" }\n---\n\n# ${title}\n\nClustered from ${r}.[^${slug}]\n\n[^${slug}]: ${title}\n`,
+            check: { errors: [], warnings: [] },
+            grounding: [],
+            mergesExisting: Boolean(vault.find(`${bundleRel}/${path}`)),
+          }
+        })
+        return { bundle: bundleRel, model, concepts, problems: [], warnings: [] }
+      }
+      case 'okf_cluster_write': {
+        const accepted = args.accepted as {
+          bundle: string
+          concepts: { path: string; text: string; sourceRels: string[]; allowOverwrite: boolean }[]
+          archiveOriginals: boolean
+        }
+        const bundleRel = accepted.bundle.trim().replace(/^\/+|\/+$/g, '') || 'knowledge'
+        if (!vault.find(`${bundleRel}/index.md`)) {
+          if (!vault.find(bundleRel)) putFolder(bundleRel)
+          putNote(`${bundleRel}/index.md`, `---\nokf_version: "0.3"\ntitle: "Knowledge"\ndescription: "Knowledge base."\n---\n\n# Knowledge\n`)
+          putNote(`${bundleRel}/log.md`, `# Bundle history\n`)
+        }
+        const written: string[] = []
+        const archived: string[] = []
+        for (const c of accepted.concepts) {
+          const target = `${bundleRel}/${c.path.replace(/^\/+/, '')}`
+          const parts = target.split('/').slice(0, -1)
+          for (let i = 1; i <= parts.length; i++) {
+            const dir = parts.slice(0, i).join('/')
+            if (dir && !vault.find(dir)) putFolder(dir)
+          }
+          putNote(target, c.text)
+          written.push(target)
+          if (accepted.archiveOriginals) {
+            for (const src of c.sourceRels) {
+              const origFile = vault.find(src)
+              if (origFile && src !== target) {
+                const slug = src.replace(/\.md$/i, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'note'
+                const archRel = `${bundleRel}/references/originals/${slug}.md.txt`
+                for (const dir of [`${bundleRel}/references`, `${bundleRel}/references/originals`]) {
+                  if (!vault.find(dir)) putFolder(dir)
+                }
+                vault.files = vault.files.filter((f) => f.rel !== src)
+                vault.files.push({
+                  rel: archRel,
+                  kind: 'Attachment',
+                  size: origFile.text.length,
+                  mtimeMs: Date.now(),
+                  state: null,
+                  text: origFile.text,
+                  diskText: origFile.text,
+                  diskMtime: Date.now(),
+                })
+                archived.push(archRel)
+              }
+            }
+          }
+        }
+        return { bundle: bundleRel, concepts: written, archived, relinked: [], ambiguousLinks: [], indexes: [`${bundleRel}/index.md`] }
       }
       case 'embed_server_status':
         return fakeServer.view

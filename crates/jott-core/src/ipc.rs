@@ -2540,6 +2540,65 @@ impl VaultSession {
         Ok(touched)
     }
 
+    /// File one converted OKF concept into a bundle, optionally archiving its raw original under
+    /// `<bundle>/references/originals/` and rewriting unambiguous incoming links across the vault.
+    pub fn okf_file_into_bundle(
+        &self,
+        req: &crate::okf::cluster::FileIntoBundleRequest,
+        today: &str,
+        now_ms: i64,
+    ) -> Result<crate::okf::cluster::FiledOutcome, String> {
+        let outcome = crate::okf::cluster::file_into_bundle(&self.vault, req, today, now_ms)?;
+        let _ = buffers::clear_mirror_in(&self.data, &self.vault, &req.source_rel);
+        let _ = buffers::clear_mirror_in(&self.data, &self.vault, &outcome.concept_rel);
+        self.local(
+            LocalRecord::new("okf-filed")
+                .with_rel(&outcome.concept_rel)
+                .with_detail(format!("from {}", req.source_rel)),
+        );
+        self.queue.note_saved(&outcome.concept_rel);
+        for idx in &outcome.indexes {
+            self.queue.note_saved(idx);
+        }
+        for relinked in &outcome.relinked {
+            let _ = buffers::clear_mirror_in(&self.data, &self.vault, relinked);
+            self.queue.note_saved(relinked);
+        }
+        self.queue.paths_changed();
+        self.history.touch();
+        Ok(outcome)
+    }
+
+    /// Write batch-clustered OKF concepts into a bundle, archive cited loose notes, and rewrite incoming links.
+    pub fn okf_write_cluster(
+        &self,
+        accepted: &crate::okf::cluster::AcceptedCluster,
+        today: &str,
+        now_ms: i64,
+    ) -> Result<crate::okf::cluster::ClusterWritten, String> {
+        let written = crate::okf::cluster::write_cluster(&self.vault, accepted, today, now_ms)?;
+        for c in &written.concepts {
+            let _ = buffers::clear_mirror_in(&self.data, &self.vault, c);
+            self.local(LocalRecord::new("okf-clustered").with_rel(c));
+            self.queue.note_saved(c);
+        }
+        for idx in &written.indexes {
+            self.queue.note_saved(idx);
+        }
+        for relinked in &written.relinked {
+            let _ = buffers::clear_mirror_in(&self.data, &self.vault, relinked);
+            self.queue.note_saved(relinked);
+        }
+        for c in &accepted.concepts {
+            for src in &c.source_rels {
+                let _ = buffers::clear_mirror_in(&self.data, &self.vault, src);
+            }
+        }
+        self.queue.paths_changed();
+        self.history.touch();
+        Ok(written)
+    }
+
     /// Save a dropped or pasted raster image (`base64`) into `assets/` at the vault root.
     pub fn save_image_asset(&self, name: &str, base64: &str) -> Result<SavedImageDto, IpcError> {
         let bytes = crate::vault::images::decode_base64(base64)

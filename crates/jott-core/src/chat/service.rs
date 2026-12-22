@@ -175,6 +175,15 @@ pub struct OkfDraft {
     pub cut: bool,
     /// What [`okf::check`](super::okf::check) found: errors block accepting the draft until the person fixes them.
     pub check: super::okf::Check,
+    /// Target OKF bundle folder (for example `"knowledge"`).
+    #[serde(default)]
+    pub suggested_bundle: String,
+    /// Suggested concept path inside `suggested_bundle` (for example `"meetings/call-with-anna.md"`).
+    #[serde(default)]
+    pub suggested_path: String,
+    /// True when `suggested_path` names an existing concept in `suggested_bundle` other than the source note.
+    #[serde(default)]
+    pub merges_existing: bool,
 }
 
 #[derive(Default)]
@@ -500,12 +509,77 @@ impl ChatService {
         let at = super::local::rfc3339_utc(now_ms);
         let converted = super::okf::finish(&reply.text, text, &model, &at, super::okf::Within { rel, files })
             .map_err(|why| ChatFailure::new("malformed", why))?;
+        let kind = super::okf_fields::fields(&converted, now_ms).kind;
+        let suggested_path = super::okf::sanitize_concept_subpath(
+            rel.rsplit(['/', '\\']).next().unwrap_or(rel),
+            kind.as_deref(),
+        )
+        .unwrap_or_else(|| "notes/note.md".to_string());
         Ok(OkfDraft {
             check: super::okf::check(&converted),
             text: converted,
             model,
             cut: reply.finish_reason.as_deref() == Some("length"),
+            suggested_bundle: crate::okf::cluster::DEFAULT_BUNDLE.to_string(),
+            suggested_path,
+            merges_existing: false,
         })
+    }
+
+    /// Rewrites one note as an OKF concept and proposes where it belongs inside `route.bundle` (either a clustered
+    /// subfolder path or an existing concept to merge into).
+    pub async fn convert_okf_routed(
+        &self,
+        rel: &str,
+        text: &str,
+        files: &[String],
+        route: &super::okf::RouteContext,
+        existing_concepts: &std::collections::HashMap<String, String>,
+        now_ms: i64,
+    ) -> Result<OkfDraft, ChatFailure> {
+        let messages = vec![
+            Message::system(super::okf::routed_system_prompt()),
+            Message::user(super::okf::routed_user_message(rel, text, route)),
+        ];
+        let (mut replies, model) = self.ask_once(vec![messages], "A note is already being converted.").await?;
+        let reply = replies.remove(0);
+        let at = super::local::rfc3339_utc(now_ms);
+        let routed = super::okf::routed_finish(
+            &reply.text,
+            text,
+            &model,
+            &at,
+            rel,
+            &route.bundle,
+            existing_concepts,
+            files,
+        )
+        .map_err(|why| ChatFailure::new("malformed", why))?;
+        Ok(OkfDraft {
+            check: super::okf::check(&routed.text),
+            text: routed.text,
+            model,
+            cut: reply.finish_reason.as_deref() == Some("length"),
+            suggested_bundle: route.bundle.clone(),
+            suggested_path: routed.suggested_path,
+            merges_existing: routed.merges_existing,
+        })
+    }
+
+    /// Asks the chat model to cluster and convert loose vault notes into concepts inside an OKF bundle.
+    pub async fn propose_okf_cluster(
+        &self,
+        prepared: &crate::okf::cluster::PreparedCluster,
+        now_ms: i64,
+    ) -> Result<crate::okf::cluster::ClusterProposal, ChatFailure> {
+        let conversations = prepared
+            .batches
+            .iter()
+            .map(|batch| crate::okf::cluster::cluster_messages(prepared, batch))
+            .collect();
+        let (replies, model) = self.ask_once(conversations, "The model is already working on a note.").await?;
+        let at = super::local::rfc3339_utc(now_ms);
+        Ok(crate::okf::cluster::finish_cluster_proposal(prepared, &replies, &model, &at))
     }
 
     /// Asks the chat model for a note's OKF fields (type, title, description, tags) and nothing else: the note is not

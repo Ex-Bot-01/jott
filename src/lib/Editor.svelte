@@ -43,7 +43,7 @@
     renderMarkdown,
     saveImageAsset,
   } from './ipc'
-  import { countWikilinks, suggestSentence } from './okf'
+  import { countWikilinks, resolveSourceGoal, suggestSentence } from './okf'
   import {
     extractImageFiles,
     fileToBase64,
@@ -1377,6 +1377,10 @@
         onmake={(edits, links) => void okfMake(edits, links)}
         oncancelmake={() => onmakingdone?.()}
         onconvertlinks={() => void okfLinks()}
+        onsource={(resource) => {
+          const goal = resolveSourceGoal(resource, rel ?? '', linkFiles())
+          if (goal.kind === 'note' || goal.kind === 'external') onopenlink?.(goal)
+        }}
         onsuggestprepare={okfSuggestPrepare}
         onsuggest={okfSuggest}
         onreview={() => void okfReview()}

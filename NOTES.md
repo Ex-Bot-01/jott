@@ -192,3 +192,17 @@ measured there.
     when vision is available it embeds images separately (`kind: "image"`), and when vision is unavailable it skips
     images cleanly while embedding note text; `Ctrl+P` adds explicit **All / Notes / Images / #Tags** scopes.
 
+## Decisions said (OKF bundle filing, clustering, and archived originals — 2026-12-22)
+
+29. **Filing and clustering notes into OKF bundles (`okf/cluster.rs`, `OkfDialog`, `OkfClusterDialog`)**: Keep bundles
+    visible (`knowledge/` by default, auto-initialised with `index.md` and `log.md` on write) and let the LLM cluster
+    concepts into **subfolders inside a bundle** (reusing existing bundle folders, types, and `np` semantic neighbours,
+    and proposing merges into existing concepts when appropriate) rather than fragmenting into isolated micro-bundles.
+    Single-note **Restructure with AI…** pre-fills an editable bundle + subfolder destination bar (with explicit
+    consent before overwriting/merging an existing concept), while **Cluster notes into bundle…** batches loose vault
+    notes (leaving today's active `daily/` note unticked by default). Accepting moves cited raw Markdown notes into
+    `<bundle>/references/originals/*.md.txt` (cited in `sources:` per OKF v0.3 §5.1/§6.2, skipped by `np` so search and
+    `^t-…` tasks never duplicate, hidden in the sidebar tree by default with a vault-menu/palette toggle, and clickable
+    from `OkfPanel` as read-only provenance) and rewrites unambiguous incoming links across the vault automatically.
+
+

@@ -1,5 +1,15 @@
 import { describe, expect, it } from 'vitest'
-import { bodyWords, confirmSentence, copyPath, countWikilinks, missingLines, plainLine, shrinkWarning } from './okf'
+import {
+  bodyWords,
+  clusterSentence,
+  confirmSentence,
+  copyPath,
+  countWikilinks,
+  missingLines,
+  plainLine,
+  resolveSourceGoal,
+  shrinkWarning,
+} from './okf'
 
 describe('the review of a converted note', () => {
   it('reads a line without its Markdown, so a reformatted line still matches', () => {
@@ -66,5 +76,31 @@ describe('converting a note to OKF', () => {
   it('counts the wikilinks a conversion would change, not the ones shown as code', () => {
     const text = 'See [[Data Platform|the platform]] and [[Inbox]].\r\nInline `[[not a link]]` stays.\r\n```\n[[in a fence]]\n```\n'
     expect(countWikilinks(text)).toBe(2)
+  })
+
+  it('resolves bundle-root sources[].resource paths to the archived original inside that bundle', () => {
+    const files = [
+      'knowledge/index.md',
+      'knowledge/meetings/call-with-anna.md',
+      'knowledge/references/originals/call-with-anna.md.txt',
+    ]
+    expect(
+      resolveSourceGoal('/references/originals/call-with-anna.md.txt', 'knowledge/meetings/call-with-anna.md', files),
+    ).toEqual({
+      kind: 'note',
+      rel: 'knowledge/references/originals/call-with-anna.md.txt',
+    })
+    expect(
+      resolveSourceGoal('https://example.com/spec', 'knowledge/meetings/call-with-anna.md', files),
+    ).toEqual({
+      kind: 'external',
+      url: 'https://example.com/spec',
+    })
+  })
+
+  it('names the note count, target bundle, model and host before batch clustering', () => {
+    expect(clusterSentence(4, 'knowledge', 'qwen3', 'localhost:11434', 'thisComputer')).toContain(
+      'Jott sends 4 notes from this folder to qwen3 at localhost:11434 (on this computer), which clusters and converts them into OKF concepts inside knowledge/.',
+    )
   })
 })

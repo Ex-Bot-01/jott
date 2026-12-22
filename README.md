@@ -9,7 +9,8 @@ build only — out of scope for now.
 
 **Status:** Vault, 5-mode Markdown editor (Source, Styled, Live preview, Split, Reading), `np` hybrid/reranked search,
 backlinks and safe rename/move link rewriting, daily tasks (`Today`), local image drag-and-drop/paste + inline preview +
-explicit image/`#tag` search, AI chat with human-approved writes, and OKF v0.3 concept/bundle tools are built and tested.
+explicit image/`#tag` search, AI chat with human-approved writes, and OKF v0.3 concept/bundle filing, subfolder
+clustering, and raw-source archiving are built and tested.
 Private repository; MIT and public later by choice.
 
 | Read | For |

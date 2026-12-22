@@ -25,6 +25,15 @@ pub struct Event {
     pub at: String,
 }
 
+/// One source entry in the concept's `sources` list (§5.1), so the panel can open an archived original or URL.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SourceRef {
+    pub id: Option<String>,
+    pub title: Option<String>,
+    pub resource: String,
+}
+
 /// What the frontmatter says, read the way an OKF consumer reads it (§11.2): null, empty text and an empty list count
 /// as absent, and a single value where a list belongs counts as a list of one.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
@@ -42,6 +51,7 @@ pub struct Fields {
     pub status: Option<String>,
     pub resource: Option<String>,
     pub stale_after: Option<String>,
+    pub sources: Vec<SourceRef>,
     pub generated: Option<Event>,
     pub verified: Vec<Event>,
     /// `unverified`, `machine-confirmed` or `human-reviewed`, from the current verifications only (§5.3).
@@ -82,6 +92,7 @@ pub fn fields(text: &str, now_ms: i64) -> Fields {
         status: None,
         resource: None,
         stale_after: None,
+        sources: Vec::new(),
         generated: None,
         verified: Vec::new(),
         tier: "unverified",
@@ -113,6 +124,11 @@ pub fn fields(text: &str, now_ms: i64) -> Fields {
     out.tags = match get("tags") {
         Some(Yaml::Array(items)) => items.iter().filter_map(scalar).collect(),
         Some(other) => scalar(other).into_iter().collect(),
+        None => Vec::new(),
+    };
+    out.sources = match get("sources") {
+        Some(Yaml::Array(items)) => items.iter().filter_map(source_ref).collect(),
+        Some(other) => source_ref(other).into_iter().collect(),
         None => Vec::new(),
     };
     out.generated = get("generated").and_then(event);
@@ -361,6 +377,15 @@ fn event(value: &Yaml) -> Option<Event> {
     let by = map.get(&Yaml::String("by".into())).and_then(scalar)?;
     let at = map.get(&Yaml::String("at".into())).and_then(scalar)?;
     Some(Event { by, at })
+}
+
+/// A `{ id, title, resource }` mapping in `sources`; an entry without a non-empty `resource` is ignored (§5.1).
+fn source_ref(value: &Yaml) -> Option<SourceRef> {
+    let Yaml::Hash(map) = value else { return None };
+    let resource = map.get(&Yaml::String("resource".into())).and_then(scalar)?;
+    let id = map.get(&Yaml::String("id".into())).and_then(scalar);
+    let title = map.get(&Yaml::String("title".into())).and_then(scalar);
+    Some(SourceRef { id, title, resource })
 }
 
 /// Seconds since 1970 for the two RFC 3339 forms OKF allows (§5): a date, which is the start of that day in UTC, or a

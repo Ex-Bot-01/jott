@@ -6,6 +6,8 @@ import {
   MARKER_LEGEND,
   markerFor,
   actionsFor,
+  countArchivedOriginals,
+  filterArchivedOriginals,
   flattenTree,
   GENERATED_TITLE,
   moveTargets,
@@ -408,5 +410,43 @@ describe('what a marker looks like', () => {
       ['embedded', '·'],
       ['waiting', '○'],
     ])
+  })
+})
+
+describe('archived OKF originals in references/originals', () => {
+  const bundleNodes: NodeEntry[] = [
+    entry('knowledge', { kind: 'Folder', state: null }),
+    entry('knowledge/index.md'),
+    entry('knowledge/meetings', { kind: 'Folder', state: null }),
+    entry('knowledge/meetings/anna.md'),
+    entry('knowledge/references', { kind: 'Folder', state: null }),
+    entry('knowledge/references/originals', { kind: 'Folder', state: null }),
+    entry('knowledge/references/originals/anna.md.txt', { kind: 'Attachment', state: null }),
+  ]
+
+  it('hides references/originals and an otherwise-empty references folder by default, and shows them when toggled', () => {
+    expect(countArchivedOriginals(bundleNodes)).toBe(1)
+    expect(filterArchivedOriginals(bundleNodes, false).map((n) => n.rel)).toEqual([
+      'knowledge',
+      'knowledge/index.md',
+      'knowledge/meetings',
+      'knowledge/meetings/anna.md',
+    ])
+    expect(filterArchivedOriginals(bundleNodes, true).map((n) => n.rel)).toContain(
+      'knowledge/references/originals/anna.md.txt',
+    )
+  })
+
+  it('keeps the references folder visible when the user also placed normal notes inside references/', () => {
+    const withReferenceNote = [
+      ...bundleNodes.slice(0, 5),
+      entry('knowledge/references/glossary.md'),
+      ...bundleNodes.slice(5),
+    ]
+    expect(filterArchivedOriginals(withReferenceNote, false).map((n) => n.rel)).toContain('knowledge/references')
+    expect(filterArchivedOriginals(withReferenceNote, false).map((n) => n.rel)).toContain('knowledge/references/glossary.md')
+    expect(filterArchivedOriginals(withReferenceNote, false).map((n) => n.rel)).not.toContain(
+      'knowledge/references/originals/anna.md.txt',
+    )
   })
 })

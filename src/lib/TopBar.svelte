@@ -26,6 +26,7 @@
     stamp = null,
     onokf = null,
     onmakeokf = null,
+    onokfcluster = null,
     onokfimport = null,
     onokfbundle = null,
     mode = null,
@@ -64,6 +65,8 @@
     onokf?: (() => void) | null
     /** Add or edit the open note's OKF fields, without a model. Absent where the note cannot be changed. */
     onmakeokf?: (() => void) | null
+    /** Cluster loose vault notes into subfolders of an OKF bundle and archive the raw originals. */
+    onokfcluster?: (() => void) | null
     /** Turn documents into OKF concepts in a bundle. */
     onokfimport?: (() => void) | null
     /** Create or check an OKF bundle in this folder. */
@@ -95,7 +98,9 @@
     run()
   }
 
-  const hasOkf = $derived(onmakeokf !== null || onokf !== null || onokfimport !== null || onokfbundle !== null)
+  const hasOkf = $derived(
+    onmakeokf !== null || onokf !== null || onokfcluster !== null || onokfimport !== null || onokfbundle !== null,
+  )
 </script>
 
 <div class="top" data-testid="top-bar">
@@ -274,7 +279,12 @@
           <span>Restructure with AI…<small>The chat model rewrites the note as a concept; you review it first.</small></span>
         </button>
       {/if}
-      {#if (onmakeokf || onokf) && (onokfimport || onokfbundle)}<div class="rule"></div>{/if}
+      {#if (onmakeokf || onokf) && (onokfcluster || onokfimport || onokfbundle)}<div class="rule"></div>{/if}
+      {#if onokfcluster}
+        <button type="button" role="menuitem" class="flat" data-testid="okf-menu-cluster" onclick={() => choose(onokfcluster)}>
+          <span>Cluster notes into bundle…<small>Group loose notes into OKF subfolders and archive the originals.</small></span>
+        </button>
+      {/if}
       {#if onokfimport}
         <button type="button" role="menuitem" class="flat" data-testid="okf-menu-import" onclick={() => choose(onokfimport)}>
           <span>Import as OKF…<small>Turn documents, web pages or notes into concepts in a bundle.</small></span>

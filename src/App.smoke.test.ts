@@ -260,6 +260,8 @@ const editorStub = vi.hoisted(() => ({ calls: [] as { cmd: string; args: Record<
 const okfStub = vi.hoisted(() => ({
   calls: [] as { cmd: string; args: Record<string, unknown> }[],
   bundles: [] as { rel: string; okfVersion: string | null; title: string | null; description: string | null; license: string | null }[],
+  bundleConcepts: [] as { path: string; type: string; title: string; description: string }[],
+  looseNotes: [] as { rel: string; title: string; words: number; isConcept: boolean; isTodayDaily: boolean }[],
   source: {
     sourceId: 'policy',
     kind: 'docx',
@@ -824,9 +826,60 @@ vi.mock('@tauri-apps/api/core', () => ({
       case 'okf_bundle_refresh':
       case 'okf_import_read':
       case 'okf_import_propose':
-      case 'okf_import_write': {
+      case 'okf_import_write':
+      case 'okf_bundle_concepts':
+      case 'okf_file_into_bundle':
+      case 'okf_loose_notes':
+      case 'okf_cluster_propose':
+      case 'okf_cluster_write': {
         okfStub.calls.push({ cmd, args: JSON.parse(JSON.stringify(args ?? {})) })
         if (cmd === 'okf_bundles') return Promise.resolve(structuredClone(okfStub.bundles))
+        if (cmd === 'okf_bundle_concepts') return Promise.resolve(structuredClone(okfStub.bundleConcepts))
+        if (cmd === 'okf_file_into_bundle') {
+          const req = (args as { request: { sourceRel: string; bundle: string; conceptPath: string; archiveOriginal?: boolean; allowOverwrite?: boolean } }).request
+          const conceptRel = `${req.bundle}/${req.conceptPath}`
+          return Promise.resolve({
+            conceptRel,
+            bundle: req.bundle,
+            archivedTo: req.archiveOriginal !== false ? `${req.bundle}/references/originals/archived.md.txt` : null,
+            merged: Boolean(req.allowOverwrite),
+            relinked: ['other.md'],
+            ambiguousLinks: [],
+            indexes: [`${req.bundle}/index.md`],
+          })
+        }
+        if (cmd === 'okf_loose_notes') return Promise.resolve(structuredClone(okfStub.looseNotes))
+        if (cmd === 'okf_cluster_propose') {
+          const req = (args as { request: { bundle: string; rels: string[] } }).request
+          return Promise.resolve({
+            bundle: req.bundle,
+            model: 'qwen3',
+            concepts: [
+              {
+                path: 'projects/data-platform.md',
+                title: 'Data Platform',
+                sourceRels: req.rels,
+                text: '---\ntype: Project\ntitle: Data Platform\n---\n\n# Data Platform\n',
+                check: { errors: [], warnings: [] },
+                grounding: [],
+                mergesExisting: false,
+              },
+            ],
+            problems: [],
+            warnings: [],
+          })
+        }
+        if (cmd === 'okf_cluster_write') {
+          const acc = (args as { accepted: { bundle: string; concepts: { path: string; sourceRels: string[] }[]; archiveOriginals: boolean } }).accepted
+          return Promise.resolve({
+            bundle: acc.bundle,
+            concepts: acc.concepts.map((c) => `${acc.bundle}/${c.path}`),
+            archived: acc.archiveOriginals ? acc.concepts.flatMap((c) => c.sourceRels).map((_, i) => `${acc.bundle}/references/originals/n${i}.md.txt`) : [],
+            relinked: [],
+            ambiguousLinks: [],
+            indexes: [`${acc.bundle}/index.md`],
+          })
+        }
         if (cmd === 'okf_bundle_init') {
           const b = (args as { bundle: { folder: string; title: string; description: string; license: string | null } }).bundle
           const made = { rel: b.folder, okfVersion: '0.3', title: b.title, description: b.description, license: b.license }
@@ -1235,6 +1288,8 @@ describe('the window mounts', () => {
     editorStub.calls.length = 0
     okfStub.calls.length = 0
     okfStub.bundles.length = 0
+    okfStub.bundleConcepts.length = 0
+    okfStub.looseNotes.length = 0
     hashedNotes.clear()
     chatStub.status = { settings: { ...chatStub.unset }, chatTokenSaved: false, rerankTokenSaved: false, ready: false, secretError: null }
     chatStub.allowed = false
@@ -5190,6 +5245,83 @@ describe('the window mounts', () => {
       const write = okfStub.calls.find((c) => c.cmd === 'okf_import_write')!.args as { accepted: { bundle: string; concepts: { path: string }[] } }
       expect(write.accepted.bundle).toBe('knowledge')
       expect(write.accepted.concepts.map((c) => c.path)).toEqual(['notes/travel.md'])
+      expect(errors).toEqual([])
+    })
+
+    it('files a converted note into a bundle subfolder and archives the raw original', async () => {
+      readyChat()
+      scenario.current = 'vault'
+      const { errors } = await start()
+      await vi.waitFor(() => expect(document.querySelector('.tree')).not.toBeNull(), { timeout: 2000 })
+      const noteBtn = document.querySelector('.tree button[data-kind="Note"]') as HTMLButtonElement
+      const sourceRel = noteBtn.dataset.rel!
+      noteBtn.click()
+      await vi.waitFor(() => expect(q('note-name')).not.toBeNull())
+
+      q('convert-okf')!.click()
+      await vi.waitFor(() => expect(q('okf-menu-restructure')).not.toBeNull())
+      q('okf-menu-restructure')!.click()
+      await vi.waitFor(() => expect((q('okf-convert') as HTMLButtonElement | null)?.disabled).toBe(false))
+      q('okf-convert')!.click()
+      await vi.waitFor(() => expect(q('okf-destination')).not.toBeNull())
+
+      type('okf-dest-path', 'meetings/call-summary.md')
+      const checkbox = q('okf-checked') as HTMLInputElement
+      checkbox.checked = true
+      checkbox.dispatchEvent(new Event('change', { bubbles: true }))
+      mounted?.flush()
+
+      q('okf-file-bundle')!.click()
+      await vi.waitFor(() => expect(q('okf-dialog')).toBeNull())
+      const filed = okfStub.calls.find((c) => c.cmd === 'okf_file_into_bundle')?.args as {
+        request: { sourceRel: string; bundle: string; conceptPath: string; archiveOriginal: boolean }
+      }
+      expect(filed.request).toMatchObject({
+        sourceRel,
+        bundle: 'knowledge',
+        conceptPath: 'meetings/call-summary.md',
+        archiveOriginal: true,
+      })
+      expect(errors).toEqual([])
+    })
+
+    it('clusters loose notes into a bundle while leaving today’s daily note unticked by default', async () => {
+      readyChat()
+      okfStub.looseNotes.push(
+        { rel: 'call-anna.md', title: 'Call with Anna', words: 42, isConcept: false, isTodayDaily: false },
+        { rel: 'daily/2026-12-22.md', title: 'Today', words: 18, isConcept: false, isTodayDaily: true },
+      )
+      scenario.current = 'vault'
+      const { errors } = await start()
+      await vi.waitFor(() => expect(document.querySelector('.tree')).not.toBeNull(), { timeout: 2000 })
+
+      q('convert-okf')!.click()
+      await vi.waitFor(() => expect(q('okf-menu-cluster')).not.toBeNull())
+      q('okf-menu-cluster')!.click()
+      await vi.waitFor(() => expect(q('okf-cluster-notes')).not.toBeNull())
+
+      const checks = [...document.querySelectorAll('[data-testid="okf-cluster-note-check"]')] as HTMLInputElement[]
+      expect(checks.map((c) => [c.dataset.rel, c.checked])).toEqual([
+        ['call-anna.md', true],
+        ['daily/2026-12-22.md', false],
+      ])
+
+      q('okf-cluster-next')!.click()
+      await vi.waitFor(() => expect(q('okf-cluster-confirm-text')).not.toBeNull())
+      expect(q('okf-cluster-confirm-text')!.textContent).toContain('1 note from this folder to qwen3 at api.example.com')
+      expect(okfStub.calls.some((c) => c.cmd === 'okf_cluster_propose'), 'nothing sent before Cluster notes').toBe(false)
+
+      q('okf-cluster-send')!.click()
+      await vi.waitFor(() => expect(q('okf-cluster-concept')).not.toBeNull())
+      q('okf-cluster-write')!.click()
+      await vi.waitFor(() => expect(q('okf-cluster-dialog')).toBeNull())
+
+      const writeCall = okfStub.calls.find((c) => c.cmd === 'okf_cluster_write')!.args as {
+        accepted: { bundle: string; archiveOriginals: boolean; concepts: { path: string; sourceRels: string[] }[] }
+      }
+      expect(writeCall.accepted.bundle).toBe('knowledge')
+      expect(writeCall.accepted.archiveOriginals).toBe(true)
+      expect(writeCall.accepted.concepts).toMatchObject([{ path: 'projects/data-platform.md', sourceRels: ['call-anna.md'] }])
       expect(errors).toEqual([])
     })
   })

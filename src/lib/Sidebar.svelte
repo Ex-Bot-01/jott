@@ -38,6 +38,9 @@
     sortOrder = 'name',
     onsortchange = null,
     onmoveinto,
+    archivedCount = 0,
+    showArchived = false,
+    ontogglearchived = null,
     vaultMenu = $bindable(false),
   }: {
     vaultName: string | null
@@ -69,6 +72,9 @@
     sortOrder?: TreeSort
     onsortchange?: ((next: TreeSort) => void) | null
     onmoveinto?: (fromRel: string, destFolder: string) => void
+    archivedCount?: number
+    showArchived?: boolean
+    ontogglearchived?: (() => void) | null
     /** Held by the window too, so Escape closes this menu before anything behind it. */
     vaultMenu?: boolean
   } = $props()
@@ -138,6 +144,18 @@
         {/each}
       {/if}
       <div class="rule"></div>
+      {#if ontogglearchived && (archivedCount > 0 || showArchived)}
+        <button
+          type="button"
+          role="menuitem"
+          class="flat"
+          data-testid="toggle-archived-originals"
+          onclick={() => choose(ontogglearchived)}
+        >
+          {showArchived ? 'Hide archived originals' : `Show archived originals${archivedCount > 0 ? ` (${archivedCount})` : ''}`}
+        </button>
+        <div class="rule"></div>
+      {/if}
       <button type="button" role="menuitem" class="flat" onclick={() => choose(onsettings)}>Settings <kbd>Ctrl ,</kbd></button>
       <button type="button" role="menuitem" class="flat" onclick={() => choose(onabout)}>About Jott</button>
     </div>
